@@ -82,6 +82,9 @@ namespace Viewer360
         TextMeshProUGUI hintText;
         float hintHideTime = -1f;
         GameObject emptyState;
+        GameObject renameDialog;
+        TMP_InputField renameInput;
+        Room renamingRoom;
         Image fade;
 
         Sprite whiteSprite, roundedSprite, doorSprite;
@@ -663,8 +666,48 @@ namespace Viewer360
                 lrt.anchorMin = new Vector2(0, 0);
                 lrt.anchorMax = new Vector2(1, 1);
                 lrt.offsetMin = new Vector2(275, 0);
-                lrt.offsetMax = new Vector2(-15, 0);
+                lrt.offsetMax = new Vector2(-150, 0);
+
+                var edit = MakeButton(row, "Edit", new Color(0, 0, 0, 0.35f), () => OpenRenameDialog(captured));
+                edit.GetComponentInChildren<TextMeshProUGUI>().fontSize = 32;
+                var ert = (RectTransform)edit.transform;
+                ert.anchorMin = ert.anchorMax = new Vector2(1, 0.5f);
+                ert.pivot = new Vector2(1, 0.5f);
+                ert.sizeDelta = new Vector2(120, 90);
+                ert.anchoredPosition = new Vector2(-15, 0);
             }
+        }
+
+        // =====================================================================
+        // Rename
+        // =====================================================================
+
+        void OpenRenameDialog(Room room)
+        {
+            renamingRoom = room;
+            renameDialog.SetActive(true);
+            renameInput.text = room.name;
+            renameInput.Select();
+            renameInput.ActivateInputField();
+        }
+
+        void SaveRename()
+        {
+            if (renamingRoom != null)
+            {
+                string newName = renameInput.text.Trim();
+                if (newName.Length > 0) renamingRoom.name = newName;
+            }
+            CloseRenameDialog();
+            RefreshRoomList();
+            RebuildMarkers(); // door labels show room names
+        }
+
+        void CloseRenameDialog()
+        {
+            renamingRoom = null;
+            renameInput.DeactivateInputField();
+            renameDialog.SetActive(false);
         }
 
         void BuildUI()
@@ -843,12 +886,101 @@ namespace Viewer360
             emptyRt.sizeDelta = new Vector2(800, 300);
             emptyState = empty.gameObject;
 
+            BuildRenameDialog(root);
+
             // --- Fade overlay (on top of everything) ---
             var fadeRt = NewRect("Fade", root);
             Stretch(fadeRt);
             fade = fadeRt.gameObject.AddComponent<Image>();
             fade.color = new Color(0, 0, 0, 0);
             fade.raycastTarget = false;
+        }
+
+        void BuildRenameDialog(RectTransform root)
+        {
+            // Full-screen dim layer: blocks taps and drags behind the dialog.
+            var dim = NewRect("Rename Dialog", root);
+            Stretch(dim);
+            dim.gameObject.SetActive(false); // build inactive so the input field initialises after setup
+            var dimImg = dim.gameObject.AddComponent<Image>();
+            dimImg.color = new Color(0, 0, 0, 0.6f);
+            renameDialog = dim.gameObject;
+
+            var box = NewRect("Box", dim);
+            box.anchorMin = box.anchorMax = new Vector2(0.5f, 0.65f);
+            box.sizeDelta = new Vector2(900, 470);
+            var boxImg = box.gameObject.AddComponent<Image>();
+            boxImg.sprite = roundedSprite;
+            boxImg.type = Image.Type.Sliced;
+            boxImg.color = PanelColor;
+
+            var title = NewText(box, "Room name", 44, TextAlignmentOptions.MidlineLeft);
+            title.fontStyle = FontStyles.Bold;
+            var titleRt = title.rectTransform;
+            titleRt.anchorMin = new Vector2(0, 1);
+            titleRt.anchorMax = new Vector2(1, 1);
+            titleRt.offsetMin = new Vector2(40, -110);
+            titleRt.offsetMax = new Vector2(-40, -30);
+
+            // Input field
+            var inputRt = NewRect("Name Input", box);
+            inputRt.anchorMin = new Vector2(0, 1);
+            inputRt.anchorMax = new Vector2(1, 1);
+            inputRt.offsetMin = new Vector2(40, -250);
+            inputRt.offsetMax = new Vector2(-40, -130);
+            var inputBg = inputRt.gameObject.AddComponent<Image>();
+            inputBg.sprite = roundedSprite;
+            inputBg.type = Image.Type.Sliced;
+            inputBg.color = new Color(1, 1, 1, 0.12f);
+
+            var textArea = NewRect("Text Area", inputRt);
+            Stretch(textArea);
+            textArea.offsetMin = new Vector2(25, 10);
+            textArea.offsetMax = new Vector2(-25, -10);
+            textArea.gameObject.AddComponent<RectMask2D>();
+
+            var placeholder = NewText(textArea, "Type a name", 42, TextAlignmentOptions.MidlineLeft);
+            placeholder.color = new Color(1, 1, 1, 0.4f);
+            placeholder.textWrappingMode = TextWrappingModes.NoWrap;
+            placeholder.raycastTarget = false;
+            Stretch(placeholder.rectTransform);
+
+            var inputText = NewText(textArea, "", 42, TextAlignmentOptions.MidlineLeft);
+            inputText.textWrappingMode = TextWrappingModes.NoWrap;
+            inputText.overflowMode = TextOverflowModes.Overflow;
+            Stretch(inputText.rectTransform);
+
+            renameInput = inputRt.gameObject.AddComponent<TMP_InputField>();
+            renameInput.textViewport = textArea;
+            renameInput.textComponent = inputText;
+            renameInput.placeholder = placeholder;
+            renameInput.targetGraphic = inputBg;
+            renameInput.fontAsset = inputText.font;
+            renameInput.pointSize = 42;
+            renameInput.characterLimit = 40;
+            renameInput.lineType = TMP_InputField.LineType.SingleLine;
+            renameInput.caretWidth = 3;
+            renameInput.customCaretColor = true;
+            renameInput.caretColor = Color.white;
+            renameInput.selectionColor = new Color(AccentColor.r, AccentColor.g, AccentColor.b, 0.5f);
+            renameInput.onSubmit.AddListener(_ => SaveRename());
+
+            // Buttons
+            var cancel = MakeButton(box, "Cancel", NeutralColor, CloseRenameDialog);
+            var cancelRt = (RectTransform)cancel.transform;
+            cancelRt.anchorMin = new Vector2(0, 0);
+            cancelRt.anchorMax = new Vector2(0.5f, 0);
+            cancelRt.pivot = new Vector2(0.5f, 0);
+            cancelRt.offsetMin = new Vector2(40, 40);
+            cancelRt.offsetMax = new Vector2(-10, 160);
+
+            var save = MakeButton(box, "Save", AccentColor, SaveRename);
+            var saveRt = (RectTransform)save.transform;
+            saveRt.anchorMin = new Vector2(0.5f, 0);
+            saveRt.anchorMax = new Vector2(1, 0);
+            saveRt.pivot = new Vector2(0.5f, 0);
+            saveRt.offsetMin = new Vector2(10, 40);
+            saveRt.offsetMax = new Vector2(-40, 160);
         }
 
         void UpdateSafeArea()
