@@ -1,6 +1,9 @@
 // 360 room tours for interior designers.
 // Setup: create an empty GameObject in the scene, add this component, press Play.
 // Everything (home screen, projects, sphere, menus, doors, export/import) is built in code at runtime.
+//
+// Optional font: put Inter-Regular.ttf and Inter-SemiBold.ttf in Assets/Resources/Fonts.
+// Without them the default TextMeshPro font is used.
 
 using System;
 using System.Collections;
@@ -51,6 +54,7 @@ namespace Viewer360
         public string id;
         public string name;
         public string thumbFile;
+        public bool locked;          // true for imported projects: view only
         public long createdTicks;
         public long modifiedTicks;
         public List<RoomData> rooms = new List<RoomData>();
@@ -143,20 +147,31 @@ namespace Viewer360
             if (Directory.Exists(dir)) Directory.Delete(dir, true);
         }
 
+        // Removes files left behind by unsaved sessions (e.g. the app was killed before saving).
+        public static void CleanUnreferenced(ProjectData p)
+        {
+            string dir = DirOf(p);
+            if (!Directory.Exists(dir)) return;
+            var keep = ReferencedFiles(p);
+            keep.Add(JsonName);
+            keep.Add(JsonName + ".tmp");
+            foreach (string file in Directory.GetFiles(dir))
+            {
+                if (keep.Contains(Path.GetFileName(file))) continue;
+                try { File.Delete(file); } catch { /* ignore */ }
+            }
+        }
+
+        // Writes the project as it is in memory (the caller decides when to save).
         public static string Export(ProjectData p, string extension)
         {
-            Save(p);
             string dir = DirOf(p);
             string outPath = Path.Combine(Application.temporaryCachePath, SafeFileName(p.name) + "." + extension);
             if (File.Exists(outPath)) File.Delete(outPath);
 
             var files = new List<string>();
-            AddIfExists(files, dir, p.thumbFile);
-            foreach (RoomData r in p.rooms)
-            {
-                AddIfExists(files, dir, r.imageFile);
-                AddIfExists(files, dir, r.thumbFile);
-            }
+            foreach (string f in ReferencedFiles(p))
+                if (File.Exists(Path.Combine(dir, f))) files.Add(f);
 
             using (var fs = File.Create(outPath))
             using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
@@ -178,6 +193,7 @@ namespace Viewer360
         }
 
         // Checks the file's contents, not its extension: chat apps often rename files.
+        // Imported projects are always locked (view only), whatever the file says.
         public static ProjectData Import(string zipPath)
         {
             ProjectData p;
@@ -195,19 +211,13 @@ namespace Viewer360
                 if (p.version > FormatVersion) throw new InvalidDataException("This file was made with a newer version of the app. Please update.");
 
                 Sanitize(p);
+                p.locked = true;
                 p.id = NewId();
                 newDir = DirOf(p);
                 Directory.CreateDirectory(newDir);
 
                 // Only extract files the project actually references, flat into the new folder.
-                var wanted = new HashSet<string>();
-                if (!string.IsNullOrEmpty(p.thumbFile)) wanted.Add(p.thumbFile);
-                foreach (RoomData r in p.rooms)
-                {
-                    if (!string.IsNullOrEmpty(r.imageFile)) wanted.Add(r.imageFile);
-                    if (!string.IsNullOrEmpty(r.thumbFile)) wanted.Add(r.thumbFile);
-                }
-
+                HashSet<string> wanted = ReferencedFiles(p);
                 try
                 {
                     foreach (ZipArchiveEntry entry in zip.Entries)
@@ -235,10 +245,16 @@ namespace Viewer360
             return p;
         }
 
-        static void AddIfExists(List<string> files, string dir, string file)
+        static HashSet<string> ReferencedFiles(ProjectData p)
         {
-            if (string.IsNullOrEmpty(file) || files.Contains(file)) return;
-            if (File.Exists(Path.Combine(dir, file))) files.Add(file);
+            var set = new HashSet<string>();
+            if (!string.IsNullOrEmpty(p.thumbFile)) set.Add(p.thumbFile);
+            foreach (RoomData r in p.rooms)
+            {
+                if (!string.IsNullOrEmpty(r.imageFile)) set.Add(r.imageFile);
+                if (!string.IsNullOrEmpty(r.thumbFile)) set.Add(r.thumbFile);
+            }
+            return set;
         }
 
         // Strip any folder parts so stored names can never point outside the project folder.
@@ -281,10 +297,33 @@ namespace Viewer360
         const string AppTitle = "Doorway";
         const string FileExtension = "door";
 
+        const string PrefSensitivity = "viewer.sensitivity";
+        const string PrefCreatorMode = "viewer.creatorMode";
+
         class Room
         {
             public RoomData data;
             public Texture2D thumbnail;
+        }
+
+        class Marker
+        {
+            public DoorData door;
+            public RectTransform rect;
+            public Button button;
+        }
+
+        struct SheetAction
+        {
+            public string label;
+            public Color color;
+            public Action action;
+            public SheetAction(string label, Color color, Action action)
+            {
+                this.label = label;
+                this.color = color;
+                this.action = action;
+            }
         }
 
         enum Mode { Viewing, PlacingForwardDoor, PlacingReturnDoor }
@@ -300,6 +339,23 @@ namespace Viewer360
         [SerializeField] float maxFov = 90f;
         [SerializeField] float defaultFov = 70f;
 
+        // ---- palette (Tailwind "Slate" grays + "Blue" accent) ----
+        static readonly Color BackgroundColor = Hex(0x0B1120);       // slate-950, blue-tinted
+        static readonly Color SurfaceColor = Hex(0x111827, 0.96f);   // panels, dialogs
+        static readonly Color CardColor = Hex(0x1E293B);             // slate-800
+        static readonly Color NeutralColor = Hex(0x334155);          // slate-700 buttons
+        static readonly Color SubtleColor = Hex(0x1E293B, 0.85f);    // small circle buttons
+        static readonly Color AccentColor = Hex(0x3B82F6);           // blue-500
+        static readonly Color GradientColor = Hex(0x0A1A3A);         // dark navy card gradient
+        static readonly Color DangerColor = Hex(0xEF4444);           // red-500
+        static readonly Color TextColor = Hex(0xF1F5F9);             // slate-100
+        static readonly Color MutedTextColor = Hex(0x94A3B8);        // slate-400
+
+        static Color Hex(int rgb, float alpha = 1f)
+        {
+            return new Color(((rgb >> 16) & 0xFF) / 255f, ((rgb >> 8) & 0xFF) / 255f, (rgb & 0xFF) / 255f, alpha);
+        }
+
         // ---- state ----
         ProjectData project;                 // null = home screen
         readonly List<Room> rooms = new List<Room>();
@@ -309,6 +365,12 @@ namespace Viewer360
         Mode mode = Mode.Viewing;
         bool transitioning;
         bool busy;                           // exporting / importing
+        bool dirty;                          // unsaved changes in the open project
+        readonly List<string> sessionFiles = new List<string>(); // files created since the last save
+        bool creatorMode = true;
+        float sensitivity = 1f;
+
+        bool CanEdit { get { return creatorMode && project != null && !project.locked; } }
 
         // ---- scene objects ----
         Camera cam;
@@ -322,32 +384,54 @@ namespace Viewer360
         int dragFingerId = -1;
         Vector2 lastPointer;
         float lastPinchDistance;
+        bool swipeActive;
+        Vector2 swipeStart;
+        float swipeStartTime;
+
+        // ---- fonts ----
+        TMP_FontAsset regularFont, strongFont;
 
         // ---- UI ----
+        CanvasScaler scaler;
         GraphicRaycaster raycaster;
         RectTransform canvasRoot;
         readonly List<RectTransform> safeAreas = new List<RectTransform>();
         Rect appliedSafeArea;
+        Vector2 laidOutSize;
 
         GameObject viewerRoot;
         RectTransform doorLayer;
         GameObject menuButton;
+        RectTransform menuPanelRect;
         GameObject menuPanel;
         TextMeshProUGUI menuTitle;
-        Button addButton;
+        GameObject menuExportButton;
+        GameObject addButton;
+        Slider sensitivitySlider;
         RectTransform roomListContent;
         GameObject reticle;
+        RectTransform placementBarRect;
         GameObject placementBar;
         TextMeshProUGUI placementText;
         GameObject cancelButton;
-        GameObject emptyState;
+        TextMeshProUGUI emptyStateText;
 
         GameObject homeScreen;
-        RectTransform projectListContent;
+        RectTransform homeContent;
+        VerticalLayoutGroup homeLayout;
+        GridLayoutGroup projectGrid;
+        CanvasGroup projectGridGroup;
+        GameObject homeEmptyText;
+        GameObject newProjectButton;
+        RectTransform modeIndicator;
+        TextMeshProUGUI clientLabel, creatorLabel;
+        Image clientIcon, creatorIcon;
+        float modeAnim = 1f;
         readonly List<Texture2D> homeThumbs = new List<Texture2D>();
 
         RectTransform dialogLayer;
         GameObject openDialog;
+        RectTransform openDialogBox;
         Texture2D newProjectThumb;
 
         GameObject hintBox;
@@ -355,23 +439,15 @@ namespace Viewer360
         float hintHideTime = -1f;
         Image fade;
 
-        Sprite whiteSprite, roundedSprite, doorSprite;
+        // ---- generated art ----
+        Sprite circleSprite, roundedSprite;
+        Sprite doorIcon, penIcon, dotsIcon, personIcon, creatorModeIcon, menuIcon;
+        Texture2D gradientTexture;
+        const float RoundedSpriteRadius = 40f; // corner radius in the rounded sprite, in pixels
+        const float CircleSpriteRadius = 64f;
+
         readonly List<Marker> markers = new List<Marker>();
         readonly List<RaycastResult> raycastResults = new List<RaycastResult>();
-
-        class Marker
-        {
-            public DoorData door;
-            public RectTransform rect;
-            public Button button;
-        }
-
-        static readonly Color BackgroundColor = new Color(0.05f, 0.06f, 0.08f, 1f);
-        static readonly Color PanelColor = new Color(0.08f, 0.09f, 0.11f, 0.95f);
-        static readonly Color CardColor = new Color(0.15f, 0.16f, 0.19f, 1f);
-        static readonly Color AccentColor = new Color(0.18f, 0.52f, 1f, 1f);
-        static readonly Color NeutralColor = new Color(0.25f, 0.27f, 0.31f, 1f);
-        static readonly Color DangerColor = new Color(0.75f, 0.24f, 0.24f, 1f);
 
 #if UNITY_EDITOR
         void Reset() { AssignShader(); }
@@ -388,12 +464,51 @@ namespace Viewer360
 
         void Awake()
         {
-            CreateSprites();
+            sensitivity = PlayerPrefs.GetFloat(PrefSensitivity, 1f);
+            creatorMode = PlayerPrefs.GetInt(PrefCreatorMode, 1) == 1;
+            modeAnim = creatorMode ? 1f : 0f;
+
+            LoadFonts();
+            CreateArt();
             SetupCamera();
             CreateSphere();
             EnsureEventSystem();
             BuildUI();
             ShowHome();
+        }
+
+        // Picks fonts by name so the exact file names don't matter.
+        void LoadFonts()
+        {
+            Font regular = null, strong = null;
+            foreach (Font f in Resources.LoadAll<Font>("Fonts"))
+            {
+                string n = f.name.ToLowerInvariant();
+                if (n.Contains("semibold") || n.Contains("bold")) { if (strong == null) strong = f; }
+                else if (regular == null || n.Contains("regular")) regular = f;
+            }
+
+            regularFont = MakeFontAsset(regular);
+            strongFont = MakeFontAsset(strong);
+            if (regularFont == null) regularFont = strongFont;
+            if (strongFont == null) strongFont = regularFont;
+            if (regularFont == null)
+                Debug.Log("[PanoramaViewer] No font in Assets/Resources/Fonts. Using the default TextMeshPro font.");
+        }
+
+        static TMP_FontAsset MakeFontAsset(Font font)
+        {
+            if (font == null) return null;
+            TMP_FontAsset asset = TMP_FontAsset.CreateFontAsset(font);
+            if (asset == null) return null;
+            // Fallback for any character the font lacks.
+            TMP_FontAsset fallback = TMP_Settings.defaultFontAsset;
+            if (fallback != null)
+            {
+                if (asset.fallbackFontAssetTable == null) asset.fallbackFontAssetTable = new List<TMP_FontAsset>();
+                asset.fallbackFontAssetTable.Add(fallback);
+            }
+            return asset;
         }
 
         void SetupCamera()
@@ -500,13 +615,31 @@ namespace Viewer360
 
         void Update()
         {
+            // Portrait and landscape each get their own reference size, so UI stays the same physical size.
+            bool landscape = Screen.width > Screen.height;
+            Vector2 reference = landscape ? new Vector2(1920, 1080) : new Vector2(1080, 1920);
+            if (scaler.referenceResolution != reference) scaler.referenceResolution = reference;
+
             UpdateSafeArea();
 
             if (Input.GetKeyDown(KeyCode.Escape)) OnBackPressed(); // Android back button
 
-            if (project != null && openDialog == null && !transitioning && !busy) HandleInput();
+            bool blocked = openDialog != null || transitioning || busy;
+            if (project != null && !blocked) HandleInput();
             else dragging = false;
+            if (project == null && !blocked) HandleHomeSwipe();
+            else swipeActive = false;
+
             cam.transform.rotation = Quaternion.Euler(pitch, yaw, 0f);
+
+            // Mode switch animation
+            float target = creatorMode ? 1f : 0f;
+            if (!Mathf.Approximately(modeAnim, target))
+            {
+                modeAnim = Mathf.MoveTowards(modeAnim, target, Time.unscaledDeltaTime * 6f);
+                ApplyModeVisuals();
+            }
+            if (projectGridGroup.alpha < 1f) projectGridGroup.alpha = Mathf.Min(1f, projectGridGroup.alpha + Time.unscaledDeltaTime * 5f);
 
             if (hintHideTime > 0f && Time.unscaledTime > hintHideTime)
             {
@@ -517,6 +650,16 @@ namespace Viewer360
 
         void LateUpdate()
         {
+            Vector2 size = canvasRoot.rect.size;
+            if (size != laidOutSize) Relayout();
+
+            if (openDialogBox != null)
+            {
+                Vector2 box = openDialogBox.sizeDelta;
+                float s = Mathf.Min(1f, (size.y - 60f) / box.y, (size.x - 40f) / box.x);
+                openDialogBox.localScale = new Vector3(s, s, 1f);
+            }
+
             foreach (Marker m in markers)
             {
                 Vector3 world = transform.position + m.door.Direction.normalized * sphereRadius * 0.9f;
@@ -531,16 +674,6 @@ namespace Viewer360
             }
         }
 
-        void OnApplicationPause(bool paused)
-        {
-            if (paused) SaveProject(); // Android may kill the app without calling quit
-        }
-
-        void OnApplicationQuit()
-        {
-            SaveProject();
-        }
-
         void OnBackPressed()
         {
             if (busy || transitioning) return;
@@ -548,7 +681,7 @@ namespace Viewer360
             if (project == null) return;
             if (menuPanel.activeSelf) { SetMenuOpen(false); return; }
             if (mode == Mode.PlacingForwardDoor) { OnCancelPlacementPressed(); return; }
-            ShowHome();
+            RequestGoHome();
         }
 
         void HandleInput()
@@ -617,10 +750,51 @@ namespace Viewer360
             }
         }
 
+        // Home screen: swipe right shows Client (left page), swipe left shows Creator.
+        void HandleHomeSwipe()
+        {
+            bool down = false, up = false;
+            Vector2 pos = Vector2.zero;
+            if (Input.touchCount == 1)
+            {
+                Touch t = Input.GetTouch(0);
+                pos = t.position;
+                down = t.phase == TouchPhase.Began;
+                up = t.phase == TouchPhase.Ended || t.phase == TouchPhase.Canceled;
+            }
+            else if (Input.touchCount == 0 && !Application.isMobilePlatform)
+            {
+                pos = Input.mousePosition;
+                down = Input.GetMouseButtonDown(0);
+                up = Input.GetMouseButtonUp(0);
+            }
+            else
+            {
+                swipeActive = false;
+                return;
+            }
+
+            if (down)
+            {
+                swipeActive = true;
+                swipeStart = pos;
+                swipeStartTime = Time.unscaledTime;
+            }
+            else if (up && swipeActive)
+            {
+                swipeActive = false;
+                Vector2 d = pos - swipeStart;
+                float minDistance = Mathf.Min(Screen.width, Screen.height) * 0.18f;
+                bool horizontal = Mathf.Abs(d.x) > minDistance && Mathf.Abs(d.x) > Mathf.Abs(d.y) * 1.5f;
+                if (horizontal && Time.unscaledTime - swipeStartTime < 0.8f)
+                    SetCreatorMode(d.x < 0f);
+            }
+        }
+
         // Drag moves the photo with the finger: one screen height = one field of view.
         void Look(Vector2 deltaPixels)
         {
-            float degPerPixel = cam.fieldOfView / Screen.height;
+            float degPerPixel = cam.fieldOfView / Screen.height * sensitivity;
             yaw -= deltaPixels.x * degPerPixel;
             pitch += deltaPixels.y * degPerPixel;
             pitch = Mathf.Clamp(pitch, -89f, 89f);
@@ -642,6 +816,31 @@ namespace Viewer360
         }
 
         // =====================================================================
+        // Creator / Client mode
+        // =====================================================================
+
+        void SetCreatorMode(bool creator)
+        {
+            if (creatorMode == creator) return;
+            creatorMode = creator;
+            PlayerPrefs.SetInt(PrefCreatorMode, creator ? 1 : 0);
+            PlayerPrefs.Save();
+            newProjectButton.SetActive(creatorMode);
+            projectGridGroup.alpha = 0f; // fade the cards back in
+            RefreshProjectList();
+        }
+
+        void ApplyModeVisuals()
+        {
+            float t = modeAnim;
+            modeIndicator.anchorMin = new Vector2(0.5f * t, 0f);
+            modeIndicator.anchorMax = new Vector2(0.5f + 0.5f * t, 1f);
+            Color on = Color.white, off = MutedTextColor;
+            clientLabel.color = clientIcon.color = Color.Lerp(on, off, t);
+            creatorLabel.color = creatorIcon.color = Color.Lerp(off, on, t);
+        }
+
+        // =====================================================================
         // Home screen & projects
         // =====================================================================
 
@@ -650,197 +849,249 @@ namespace Viewer360
             CloseProject();
             homeScreen.SetActive(true);
             viewerRoot.SetActive(false);
+            newProjectButton.SetActive(creatorMode);
+            ApplyModeVisuals();
             RefreshProjectList();
         }
 
         void RefreshProjectList()
         {
-            for (int i = projectListContent.childCount - 1; i >= 0; i--)
-                Destroy(projectListContent.GetChild(i).gameObject);
+            for (int i = projectGrid.transform.childCount - 1; i >= 0; i--)
+                Destroy(projectGrid.transform.GetChild(i).gameObject);
             foreach (Texture2D t in homeThumbs) if (t != null) Destroy(t);
             homeThumbs.Clear();
 
             List<ProjectData> projects = ProjectStore.LoadAll();
-            if (projects.Count == 0)
-            {
-                var empty = NewText(projectListContent, "No projects yet.\nTap <b>+ New project</b> to start, or <b>Import</b> a project file.", 38, TextAlignmentOptions.Center);
-                empty.color = new Color(1, 1, 1, 0.6f);
-                empty.gameObject.AddComponent<LayoutElement>().preferredHeight = 300;
-                return;
-            }
+            homeEmptyText.SetActive(projects.Count == 0);
+            homeEmptyText.GetComponent<TextMeshProUGUI>().text = creatorMode
+                ? "No projects yet.\nTap <b>New project</b> to start, or <b>Import</b> a project file."
+                : "No projects yet.\nTap <b>Import</b> to open a project file you received.";
 
-            foreach (ProjectData p in projects)
-            {
-                ProjectData captured = p;
-                var card = NewRect(p.name, projectListContent);
-                card.gameObject.AddComponent<LayoutElement>().preferredHeight = 240;
-                var bg = card.gameObject.AddComponent<Image>();
-                bg.sprite = roundedSprite;
-                bg.type = Image.Type.Sliced;
-                bg.color = CardColor;
-                var btn = card.gameObject.AddComponent<Button>();
-                btn.targetGraphic = bg;
-                btn.onClick.AddListener(() => OpenProject(captured));
-
-                // Thumbnail (project thumbnail, else the first room's)
-                var thumbRt = NewRect("Thumbnail", card);
-                thumbRt.anchorMin = thumbRt.anchorMax = thumbRt.pivot = new Vector2(0, 0.5f);
-                thumbRt.sizeDelta = new Vector2(336, 189);
-                thumbRt.anchoredPosition = new Vector2(25, 0);
-                string thumbPath = ProjectStore.FileOf(p, p.thumbFile);
-                if (thumbPath == null && p.rooms.Count > 0) thumbPath = ProjectStore.FileOf(p, p.rooms[0].thumbFile);
-                Texture2D tex = thumbPath != null ? LoadTexture(thumbPath, 1024) : null;
-                if (tex != null)
-                {
-                    homeThumbs.Add(tex);
-                    var raw = thumbRt.gameObject.AddComponent<RawImage>();
-                    raw.texture = tex;
-                    raw.raycastTarget = false;
-                }
-                else
-                {
-                    var ph = thumbRt.gameObject.AddComponent<Image>();
-                    ph.color = new Color(0, 0, 0, 0.35f);
-                    ph.raycastTarget = false;
-                    var icon = NewRect("Icon", thumbRt).gameObject.AddComponent<Image>();
-                    icon.sprite = doorSprite;
-                    icon.raycastTarget = false;
-                    icon.rectTransform.sizeDelta = new Vector2(120, 120);
-                }
-
-                var name = NewText(card, p.name, 44, TextAlignmentOptions.BottomLeft);
-                name.fontStyle = FontStyles.Bold;
-                name.raycastTarget = false;
-                var nrt = name.rectTransform;
-                nrt.anchorMin = new Vector2(0, 0.5f);
-                nrt.anchorMax = new Vector2(1, 1);
-                nrt.offsetMin = new Vector2(390, 5);
-                nrt.offsetMax = new Vector2(-150, -25);
-
-                string when = new DateTime(Math.Max(p.modifiedTicks, p.createdTicks), DateTimeKind.Utc).ToLocalTime().ToString("d MMM yyyy");
-                var info = NewText(card, p.rooms.Count + (p.rooms.Count == 1 ? " room" : " rooms") + "  ·  " + when, 30, TextAlignmentOptions.TopLeft);
-                info.color = new Color(1, 1, 1, 0.6f);
-                info.raycastTarget = false;
-                var irt = info.rectTransform;
-                irt.anchorMin = new Vector2(0, 0);
-                irt.anchorMax = new Vector2(1, 0.5f);
-                irt.offsetMin = new Vector2(390, 25);
-                irt.offsetMax = new Vector2(-150, -5);
-
-                var more = MakeButton(card, "...", new Color(0, 0, 0, 0.35f), () => ShowProjectActions(captured));
-                var mrt = (RectTransform)more.transform;
-                mrt.anchorMin = mrt.anchorMax = mrt.pivot = new Vector2(1, 0.5f);
-                mrt.sizeDelta = new Vector2(110, 110);
-                mrt.anchoredPosition = new Vector2(-20, 0);
-            }
+            foreach (ProjectData p in projects) BuildProjectCard(p);
         }
 
-        void ShowProjectActions(ProjectData p)
+        void BuildProjectCard(ProjectData p)
         {
-            ShowActionSheet(p.name,
-                new SheetAction("Rename", NeutralColor, () =>
+            ProjectData captured = p;
+            bool editable = creatorMode && !p.locked;
+
+            var card = NewRect(p.name, projectGrid.transform);
+            var bg = card.gameObject.AddComponent<Image>();
+            Round(bg, 36f);
+            bg.color = CardColor;
+            card.gameObject.AddComponent<Mask>().showMaskGraphic = true; // clips the thumbnail to rounded corners
+            var btn = card.gameObject.AddComponent<Button>();
+            btn.targetGraphic = bg;
+            btn.onClick.AddListener(() => OpenProject(captured));
+
+            // Thumbnail fills the card (project thumbnail, else the first room's), cropped to square.
+            var thumbRt = NewRect("Thumbnail", card);
+            Stretch(thumbRt);
+            string thumbPath = ProjectStore.FileOf(p, p.thumbFile);
+            if (thumbPath == null && p.rooms.Count > 0) thumbPath = ProjectStore.FileOf(p, p.rooms[0].thumbFile);
+            Texture2D tex = thumbPath != null ? LoadTexture(thumbPath, 1024) : null;
+            if (tex != null)
+            {
+                homeThumbs.Add(tex);
+                var raw = thumbRt.gameObject.AddComponent<RawImage>();
+                raw.texture = tex;
+                raw.uvRect = SquareCrop(tex);
+                raw.raycastTarget = false;
+            }
+            else
+            {
+                var icon = NewRect("Icon", thumbRt);
+                icon.anchorMin = icon.anchorMax = new Vector2(0.5f, 0.68f);
+                icon.sizeDelta = new Vector2(120, 120);
+                var img = icon.gameObject.AddComponent<Image>();
+                img.sprite = doorIcon;
+                img.color = new Color(1, 1, 1, 0.35f);
+                img.raycastTarget = false;
+            }
+
+            // Navy gradient: solid at the bottom, clear at the middle.
+            var grad = NewRect("Gradient", card).gameObject.AddComponent<RawImage>();
+            grad.texture = gradientTexture;
+            grad.color = GradientColor;
+            grad.raycastTarget = false;
+            var grt = grad.rectTransform;
+            grt.anchorMin = Vector2.zero;
+            grt.anchorMax = new Vector2(1f, 0.55f);
+            grt.offsetMin = grt.offsetMax = Vector2.zero;
+
+            var name = NewText(card, p.name, 38, TextAlignmentOptions.BottomLeft, true);
+            name.textWrappingMode = TextWrappingModes.NoWrap;
+            name.raycastTarget = false;
+            var nrt = name.rectTransform;
+            nrt.anchorMin = new Vector2(0, 0);
+            nrt.anchorMax = new Vector2(1, 0);
+            nrt.pivot = new Vector2(0, 0);
+            nrt.offsetMin = new Vector2(28, 68);
+            nrt.offsetMax = new Vector2(-120, 128);
+
+            string when = new DateTime(Math.Max(p.modifiedTicks, p.createdTicks), DateTimeKind.Utc).ToLocalTime().ToString("d MMM yyyy");
+            string info = p.rooms.Count + (p.rooms.Count == 1 ? " room" : " rooms") + "  ·  " + when;
+            var infoText = NewText(card, info, 26, TextAlignmentOptions.BottomLeft);
+            infoText.textWrappingMode = TextWrappingModes.NoWrap;
+            infoText.color = new Color(1, 1, 1, 0.75f);
+            infoText.raycastTarget = false;
+            var irt = infoText.rectTransform;
+            irt.anchorMin = new Vector2(0, 0);
+            irt.anchorMax = new Vector2(1, 0);
+            irt.pivot = new Vector2(0, 0);
+            irt.offsetMin = new Vector2(28, 28);
+            irt.offsetMax = new Vector2(-120, 68);
+
+            if (p.locked)
+            {
+                var badge = NewRect("View only", card);
+                badge.anchorMin = badge.anchorMax = badge.pivot = new Vector2(0, 1);
+                badge.sizeDelta = new Vector2(170, 52);
+                badge.anchoredPosition = new Vector2(20, -20);
+                var badgeImg = badge.gameObject.AddComponent<Image>();
+                Pill(badgeImg, 52f);
+                badgeImg.color = new Color(0, 0, 0, 0.55f);
+                badgeImg.raycastTarget = false;
+                var badgeText = NewText(badge, "View only", 24, TextAlignmentOptions.Center, true);
+                badgeText.raycastTarget = false;
+                Stretch(badgeText.rectTransform);
+            }
+
+            var settings = MakeIconButton(card, dotsIcon, 88f, () => ShowProjectActions(captured, editable));
+            var srt = (RectTransform)settings.transform;
+            srt.anchorMin = srt.anchorMax = srt.pivot = new Vector2(1, 0);
+            srt.anchoredPosition = new Vector2(-20, 22);
+        }
+
+        static Rect SquareCrop(Texture tex)
+        {
+            float a = (float)tex.width / tex.height;
+            if (a > 1f) return new Rect((1f - 1f / a) / 2f, 0f, 1f / a, 1f);
+            if (a < 1f) return new Rect(0f, (1f - a) / 2f, 1f, a);
+            return new Rect(0, 0, 1, 1);
+        }
+
+        void ShowProjectActions(ProjectData p, bool editable)
+        {
+            var actions = new List<SheetAction>();
+            if (editable)
+            {
+                actions.Add(new SheetAction("Rename", NeutralColor, () =>
                     ShowTextDialog("Project name", p.name, "Type a name", newName =>
                     {
                         p.name = newName;
                         TrySave(p);
                         RefreshProjectList();
-                    })),
-                new SheetAction("Change thumbnail", NeutralColor, () => PickImage(path =>
-                {
-                    if (SaveProjectThumbnail(p, path)) { TrySave(p); RefreshProjectList(); }
-                    else ShowHint("Could not open that image. Try a JPG or PNG.", 4f);
-                })),
-                new SheetAction("Export", AccentColor, () => StartCoroutine(ExportRoutine(p))),
-                new SheetAction("Delete", DangerColor, () =>
-                    ShowConfirm("Delete project?", "\"" + p.name + "\" and all its rooms will be removed from this phone. This cannot be undone.", "Delete", () =>
-                    {
-                        try { ProjectStore.Delete(p); } catch (Exception e) { Debug.LogException(e); }
-                        RefreshProjectList();
                     })));
+                actions.Add(new SheetAction("Change thumbnail", NeutralColor, () => PickImage(path =>
+                {
+                    if (WriteProjectThumbnail(p, path) != null) { TrySave(p); RefreshProjectList(); }
+                    else ShowHint("Could not open that image. Try a JPG or PNG.", 4f);
+                })));
+            }
+            actions.Add(new SheetAction("Export", AccentColor, () => StartCoroutine(ExportRoutine(p))));
+            actions.Add(new SheetAction("Delete", DangerColor, () =>
+                ShowConfirm("Delete project?", "\"" + p.name + "\" and all its rooms will be removed from this device. This cannot be undone.", "Delete", DangerColor, () =>
+                {
+                    try { ProjectStore.Delete(p); } catch (Exception e) { Debug.LogException(e); }
+                    RefreshProjectList();
+                })));
+            ShowActionSheet(p.name, actions.ToArray());
         }
 
         void ShowNewProjectDialog()
         {
+            if (!creatorMode) return;
             if (newProjectThumb != null) { Destroy(newProjectThumb); newProjectThumb = null; }
 
-            RectTransform box = BeginDialog("New project", 860);
+            RectTransform box = BeginDialog("New project", 900, 900);
             TMP_InputField input = MakeInputField(box, "Project name", "", new Vector2(40, -250), new Vector2(-40, -130));
 
             var label = NewText(box, "Thumbnail (optional)", 32, TextAlignmentOptions.MidlineLeft);
-            label.color = new Color(1, 1, 1, 0.7f);
+            label.color = MutedTextColor;
             var lrt = label.rectTransform;
             lrt.anchorMin = new Vector2(0, 1);
             lrt.anchorMax = new Vector2(1, 1);
             lrt.offsetMin = new Vector2(40, -330);
             lrt.offsetMax = new Vector2(-40, -270);
 
-            var previewRt = NewRect("Preview", box);
-            previewRt.anchorMin = previewRt.anchorMax = previewRt.pivot = new Vector2(0, 1);
-            previewRt.sizeDelta = new Vector2(384, 216);
-            previewRt.anchoredPosition = new Vector2(40, -345);
-            var preview = previewRt.gameObject.AddComponent<RawImage>();
-            preview.color = new Color(0, 0, 0, 0.35f);
+            // Square preview, rounded like the cards.
+            var previewFrame = NewRect("Preview", box);
+            previewFrame.anchorMin = previewFrame.anchorMax = previewFrame.pivot = new Vector2(0, 1);
+            previewFrame.sizeDelta = new Vector2(330, 330);
+            previewFrame.anchoredPosition = new Vector2(40, -350);
+            var frameImg = previewFrame.gameObject.AddComponent<Image>();
+            Round(frameImg, 28f);
+            frameImg.color = CardColor;
+            previewFrame.gameObject.AddComponent<Mask>().showMaskGraphic = true;
+            var preview = NewRect("Image", previewFrame).gameObject.AddComponent<RawImage>();
+            Stretch(preview.rectTransform);
+            preview.color = new Color(1, 1, 1, 0);
+            preview.raycastTarget = false;
 
-            var choose = MakeButton(box, "Choose image", NeutralColor, null);
+            var choose = MakePillButton(box, "Choose image", NeutralColor, 112f, null);
             var crt = (RectTransform)choose.transform;
             crt.anchorMin = crt.anchorMax = crt.pivot = new Vector2(1, 1);
-            crt.sizeDelta = new Vector2(360, 110);
-            crt.anchoredPosition = new Vector2(-40, -398);
+            crt.sizeDelta = new Vector2(400, 112);
+            crt.anchoredPosition = new Vector2(-40, -459);
             choose.onClick.AddListener(() => PickImage(path =>
             {
                 if (preview == null) return; // dialog was closed while picking
                 Texture2D src = LoadTexture(path, 2048);
                 if (src == null) { ShowHint("Could not open that image. Try a JPG or PNG.", 4f); return; }
                 if (newProjectThumb != null) Destroy(newProjectThumb);
-                newProjectThumb = ResizeCrop(src, 640, 360, false);
+                newProjectThumb = ResizeCrop(src, 768, 768, false);
                 Destroy(src);
                 preview.texture = newProjectThumb;
                 preview.color = Color.white;
             }));
 
-            AddDialogButtons(box, "Cancel", "Create", () =>
-            {
-                string name = input.text.Trim();
-                if (name.Length == 0) name = "Untitled project";
-                try
+            AddButtonRow(box,
+                new SheetAction("Cancel", NeutralColor, CloseDialog),
+                new SheetAction("Create", AccentColor, () =>
                 {
-                    ProjectData p = ProjectStore.Create(name);
-                    if (newProjectThumb != null)
+                    string name = input.text.Trim();
+                    if (name.Length == 0) name = "Untitled project";
+                    try
                     {
-                        File.WriteAllBytes(ProjectStore.FileOf(p, "thumb.jpg"), newProjectThumb.EncodeToJPG(85));
-                        p.thumbFile = "thumb.jpg";
-                        ProjectStore.Save(p);
+                        ProjectData p = ProjectStore.Create(name);
+                        if (newProjectThumb != null)
+                        {
+                            File.WriteAllBytes(ProjectStore.FileOf(p, "thumb.jpg"), newProjectThumb.EncodeToJPG(88));
+                            p.thumbFile = "thumb.jpg";
+                            ProjectStore.Save(p);
+                        }
+                        CloseDialog();
+                        OpenProject(p);
                     }
-                    CloseDialog();
-                    OpenProject(p);
-                }
-                catch (Exception e)
-                {
-                    Debug.LogException(e);
-                    ShowHint("Could not create the project.", 4f);
-                }
-            });
+                    catch (Exception e)
+                    {
+                        Debug.LogException(e);
+                        ShowHint("Could not create the project.", 4f);
+                    }
+                }));
             EndDialog();
             input.Select();
             input.ActivateInputField();
         }
 
-        bool SaveProjectThumbnail(ProjectData p, string imagePath)
+        // Writes thumb.jpg (square). Returns its file name, or null on failure.
+        string WriteProjectThumbnail(ProjectData p, string imagePath)
         {
             Texture2D src = LoadTexture(imagePath, 2048);
-            if (src == null) return false;
-            Texture2D thumb = ResizeCrop(src, 640, 360, false);
+            if (src == null) return null;
+            Texture2D thumb = ResizeCrop(src, 768, 768, false);
             Destroy(src);
             try
             {
-                File.WriteAllBytes(ProjectStore.FileOf(p, "thumb.jpg"), thumb.EncodeToJPG(85));
+                File.WriteAllBytes(ProjectStore.FileOf(p, "thumb.jpg"), thumb.EncodeToJPG(88));
                 p.thumbFile = "thumb.jpg";
-                return true;
+                return p.thumbFile;
             }
             catch (Exception e)
             {
                 Debug.LogException(e);
-                return false;
+                return null;
             }
             finally
             {
@@ -871,7 +1122,7 @@ namespace Viewer360
             try
             {
                 ProjectData p = ProjectStore.Import(path);
-                message = "Imported \"" + p.name + "\".";
+                message = "Imported \"" + p.name + "\" (view only).";
             }
             catch (InvalidDataException e)
             {
@@ -928,13 +1179,17 @@ namespace Viewer360
         }
 
         // =====================================================================
-        // Opening / closing a project
+        // Opening / closing a project. Changes are kept in memory until Save.
         // =====================================================================
 
         void OpenProject(ProjectData p)
         {
             CloseProject();
             project = p;
+            dirty = false;
+            sessionFiles.Clear();
+            ProjectStore.CleanUnreferenced(p);
+
             foreach (RoomData rd in p.rooms)
             {
                 var room = new Room { data = rd };
@@ -945,23 +1200,22 @@ namespace Viewer360
 
             homeScreen.SetActive(false);
             viewerRoot.SetActive(true);
-            menuTitle.text = p.name;
             mode = Mode.Viewing;
             yaw = pitch = 0f;
-            RefreshRoomList();
+            RefreshMenu();
             RefreshUI();
 
             if (rooms.Count > 0) StartCoroutine(EnterRoom(rooms[0], null));
         }
 
+        // Does not save: the caller decides (see RequestGoHome).
         void CloseProject()
         {
             if (project == null) return;
 
-            if (pendingRoom != null) { DeleteRoomFiles(pendingRoom); pendingRoom = null; }
+            pendingRoom = null;
             returnTargetRoom = null;
             mode = Mode.Viewing;
-            SaveProject();
 
             ClearMarkers();
             foreach (Room r in rooms) if (r.thumbnail != null) Destroy(r.thumbnail);
@@ -973,21 +1227,77 @@ namespace Viewer360
             menuPanel.SetActive(false);
             hintBox.SetActive(false);
             project = null;
+            dirty = false;
+            sessionFiles.Clear();
         }
 
-        void SaveProject()
+        void RequestGoHome()
         {
-            if (project != null) TrySave(project);
+            if (project == null) return;
+            if (mode == Mode.PlacingForwardDoor) OnCancelPlacementPressed();
+            if (!dirty) { ShowHome(); return; }
+
+            RectTransform box = BeginDialog("Save changes?", 900, 470);
+            AddMessage(box, "You have unsaved changes in \"" + project.name + "\".");
+            AddButtonRow(box,
+                new SheetAction("Discard", DangerColor, () => { CloseDialog(); DiscardChanges(); ShowHome(); }),
+                new SheetAction("Cancel", NeutralColor, CloseDialog),
+                new SheetAction("Save", AccentColor, () => { CloseDialog(); if (SaveNow()) ShowHome(); }));
+            EndDialog();
         }
 
+        bool SaveNow()
+        {
+            if (project == null) return false;
+            try
+            {
+                ProjectStore.Save(project);
+                dirty = false;
+                sessionFiles.Clear();
+                return true;
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+                ShowHint("Could not save. Is the device storage full?", 4f);
+                return false;
+            }
+        }
+
+        // Deletes files created since the last save. The in-memory project is thrown away
+        // and the home screen reloads the saved version from disk.
+        void DiscardChanges()
+        {
+            foreach (string f in sessionFiles)
+            {
+                try { if (File.Exists(f)) File.Delete(f); } catch { /* ignore */ }
+            }
+            sessionFiles.Clear();
+            dirty = false;
+        }
+
+        void MarkDirty() { dirty = true; }
+
+        // Used for home-screen edits (rename, thumbnail), which save right away.
         void TrySave(ProjectData p)
         {
             try { ProjectStore.Save(p); }
             catch (Exception e)
             {
                 Debug.LogException(e);
-                ShowHint("Could not save. Is the phone storage full?", 4f);
+                ShowHint("Could not save. Is the device storage full?", 4f);
             }
+        }
+
+        void OnViewerExportPressed()
+        {
+            SetMenuOpen(false);
+            if (project == null || mode != Mode.Viewing) return;
+            if (!dirty) { StartCoroutine(ExportRoutine(project)); return; }
+            ShowConfirm("Save and export?", "Your changes will be saved before exporting.", "Save & export", AccentColor, () =>
+            {
+                if (SaveNow()) StartCoroutine(ExportRoutine(project));
+            });
         }
 
         Room FindRoom(string id)
@@ -1002,11 +1312,12 @@ namespace Viewer360
 
         void OnAddRoomPressed()
         {
-            if (mode != Mode.Viewing || transitioning || busy) return;
+            if (!CanEdit || mode != Mode.Viewing || transitioning || busy) return;
             SetMenuOpen(false);
 
             PickImage(path =>
             {
+                if (!CanEdit) return;
                 Room room = CreateRoomFromFile(path);
                 if (room == null) { ShowHint("Could not open that image. Try a JPG or PNG.", 4f); return; }
 
@@ -1037,13 +1348,16 @@ namespace Viewer360
             if (string.IsNullOrEmpty(project.thumbFile))
             {
                 string imgPath = ProjectStore.FileOf(project, room.data.imageFile);
-                SaveProjectThumbnail(project, imgPath);
+                string thumbPath = ProjectStore.FileOf(project, "thumb.jpg");
+                bool existed = File.Exists(thumbPath);
+                if (WriteProjectThumbnail(project, imgPath) != null && !existed) sessionFiles.Add(thumbPath);
             }
-            SaveProject();
+            MarkDirty();
         }
 
         void OnPlaceDoorPressed()
         {
+            if (!CanEdit) return;
             Vector3 dir = cam.transform.forward.normalized;
 
             if (mode == Mode.PlacingForwardDoor && pendingRoom != null)
@@ -1051,10 +1365,10 @@ namespace Viewer360
                 Room newRoom = pendingRoom;
                 pendingRoom = null;
                 currentRoom.data.doors.Add(new DoorData { targetRoomId = newRoom.data.id, Direction = dir });
-                AddRoom(newRoom); // also saves
+                AddRoom(newRoom);
                 mode = Mode.Viewing;
                 RebuildMarkers();
-                RefreshRoomList();
+                RefreshMenu();
                 RefreshUI();
                 ShowHint("Tap the door to go to <b>" + newRoom.data.name + "</b>.", -1f);
             }
@@ -1063,10 +1377,10 @@ namespace Viewer360
                 currentRoom.data.doors.Add(new DoorData { targetRoomId = returnTargetRoom.data.id, Direction = dir });
                 returnTargetRoom = null;
                 mode = Mode.Viewing;
-                SaveProject();
+                MarkDirty();
                 RebuildMarkers();
                 RefreshUI();
-                ShowHint("Door saved. Drag to look around.", 3f);
+                ShowHint("Door placed. Drag to look around.", 3f);
             }
         }
 
@@ -1089,7 +1403,7 @@ namespace Viewer360
         void JumpToRoom(Room room)
         {
             SetMenuOpen(false);
-            if (room == currentRoom || transitioning) return;
+            if (room == currentRoom || transitioning || mode != Mode.Viewing) return;
             StartCoroutine(EnterRoom(room, null));
         }
 
@@ -1124,7 +1438,8 @@ namespace Viewer360
             hintBox.SetActive(false);
 
             // Came through a door and the new room has no way back yet: place the return door now.
-            if (cameFrom != null && currentRoom == room && !room.data.doors.Exists(d => d.targetRoomId == cameFrom.data.id))
+            // View-only users never enter edit mode.
+            if (CanEdit && cameFrom != null && currentRoom == room && !room.data.doors.Exists(d => d.targetRoomId == cameFrom.data.id))
             {
                 returnTargetRoom = cameFrom;
                 mode = Mode.PlacingReturnDoor;
@@ -1132,7 +1447,7 @@ namespace Viewer360
             }
 
             RebuildMarkers();
-            RefreshRoomList();
+            RefreshMenu();
             RefreshUI();
 
             yield return Fade(1f, 0f, 0.25f);
@@ -1184,12 +1499,15 @@ namespace Viewer360
 
                 imagePath = ProjectStore.FileOf(project, data.imageFile);
                 File.Copy(pickedPath, imagePath, true);
+                sessionFiles.Add(imagePath);
 
                 Texture2D full = LoadTexture(imagePath, 2048);
                 if (full == null) { File.Delete(imagePath); return null; }
-                Texture2D thumb = ResizeCrop(full, 320, 160, false);
+                Texture2D thumb = ResizeCrop(full, 384, 192, false);
                 Destroy(full);
-                File.WriteAllBytes(ProjectStore.FileOf(project, data.thumbFile), thumb.EncodeToJPG(85));
+                string thumbPath = ProjectStore.FileOf(project, data.thumbFile);
+                File.WriteAllBytes(thumbPath, thumb.EncodeToJPG(85));
+                sessionFiles.Add(thumbPath);
 
                 return new Room { data = data, thumbnail = thumb };
             }
@@ -1275,13 +1593,27 @@ namespace Viewer360
             reticle.SetActive(placing);
             placementBar.SetActive(placing);
             cancelButton.SetActive(mode == Mode.PlacingForwardDoor);
-            emptyState.SetActive(project != null && rooms.Count == 0 && pendingRoom == null);
+
+            bool empty = project != null && rooms.Count == 0 && pendingRoom == null;
+            emptyStateText.gameObject.SetActive(empty);
+            emptyStateText.text = CanEdit
+                ? "Open the menu (top right) and tap <b>Add room</b> to import your first 360° photo."
+                : "This project has no rooms yet.";
         }
 
         void SetMenuOpen(bool open)
         {
             menuPanel.SetActive(open);
-            if (open) RefreshRoomList();
+            if (open) RefreshMenu();
+        }
+
+        void RefreshMenu()
+        {
+            if (project != null) menuTitle.text = project.name;
+            menuExportButton.SetActive(CanEdit);
+            addButton.SetActive(CanEdit);
+            addButton.GetComponent<Button>().interactable = mode == Mode.Viewing;
+            RefreshRoomList();
         }
 
         void ShowHint(string message, float seconds)
@@ -1311,23 +1643,27 @@ namespace Viewer360
                 rt.anchorMin = rt.anchorMax = new Vector2(0.5f, 0.5f);
                 rt.sizeDelta = new Vector2(150, 150);
                 var img = rt.gameObject.AddComponent<Image>();
-                img.sprite = doorSprite;
+                img.sprite = doorIcon;
+                img.preserveAspect = true;
                 var button = rt.gameObject.AddComponent<Button>();
                 button.targetGraphic = img;
                 DoorData captured = door;
                 button.onClick.AddListener(() => GoThroughDoor(captured));
 
-                var label = NewText(rt, target.data.name, 30, TextAlignmentOptions.Center);
+                // Name label in a dark pill so it reads on any photo.
+                var pill = NewRect("Label", rt);
+                pill.anchorMin = pill.anchorMax = new Vector2(0.5f, 0f);
+                pill.pivot = new Vector2(0.5f, 1f);
+                pill.sizeDelta = new Vector2(300, 56);
+                pill.anchoredPosition = new Vector2(0, -2);
+                var pillImg = pill.gameObject.AddComponent<Image>();
+                Pill(pillImg, 56f);
+                pillImg.color = new Color(0.04f, 0.07f, 0.13f, 0.7f);
+                pillImg.raycastTarget = false;
+                var label = NewText(pill, target.data.name, 28, TextAlignmentOptions.Center, true);
+                label.textWrappingMode = TextWrappingModes.NoWrap;
                 label.raycastTarget = false;
-                var lrt = label.rectTransform;
-                lrt.anchorMin = new Vector2(0.5f, 0f);
-                lrt.anchorMax = new Vector2(0.5f, 0f);
-                lrt.pivot = new Vector2(0.5f, 1f);
-                lrt.sizeDelta = new Vector2(320, 50);
-                lrt.anchoredPosition = new Vector2(0, -4);
-                label.fontStyle = FontStyles.Bold;
-                label.outlineWidth = 0.2f;
-                label.outlineColor = Color.black;
+                Stretch(label.rectTransform, 6f);
 
                 markers.Add(new Marker { door = door, rect = rt, button = button });
             }
@@ -1339,14 +1675,11 @@ namespace Viewer360
             for (int i = roomListContent.childCount - 1; i >= 0; i--)
                 Destroy(roomListContent.GetChild(i).gameObject);
 
-            addButton.interactable = mode == Mode.Viewing;
-            if (project != null) menuTitle.text = project.name;
-
             if (rooms.Count == 0)
             {
-                var empty = NewText(roomListContent, "No rooms yet. Tap Add room to import a 360° photo.", 32, TextAlignmentOptions.Center);
-                empty.color = new Color(1, 1, 1, 0.6f);
-                empty.gameObject.AddComponent<LayoutElement>().preferredHeight = 140;
+                var empty = NewText(roomListContent, CanEdit ? "No rooms yet. Tap Add room to import a 360° photo." : "No rooms yet.", 30, TextAlignmentOptions.Center);
+                empty.color = MutedTextColor;
+                empty.gameObject.AddComponent<LayoutElement>().preferredHeight = 130;
                 return;
             }
 
@@ -1354,47 +1687,52 @@ namespace Viewer360
             {
                 Room captured = room;
                 var row = NewRect(room.data.name, roomListContent);
-                row.gameObject.AddComponent<LayoutElement>().preferredHeight = 150;
+                row.gameObject.AddComponent<LayoutElement>().preferredHeight = 136;
                 var bg = row.gameObject.AddComponent<Image>();
-                bg.sprite = roundedSprite;
-                bg.type = Image.Type.Sliced;
-                bg.color = room == currentRoom ? AccentColor : NeutralColor;
+                Round(bg, 28f);
+                bg.color = room == currentRoom ? AccentColor : CardColor;
                 var btn = row.gameObject.AddComponent<Button>();
                 btn.targetGraphic = bg;
                 btn.onClick.AddListener(() => JumpToRoom(captured));
 
-                var thumb = NewRect("Thumbnail", row).gameObject.AddComponent<RawImage>();
+                // Thumbnail with rounded corners
+                var frame = NewRect("Thumbnail", row);
+                frame.anchorMin = frame.anchorMax = frame.pivot = new Vector2(0, 0.5f);
+                frame.sizeDelta = new Vector2(208, 104);
+                frame.anchoredPosition = new Vector2(16, 0);
+                var frameImg = frame.gameObject.AddComponent<Image>();
+                Round(frameImg, 18f);
+                frameImg.raycastTarget = false;
+                frame.gameObject.AddComponent<Mask>().showMaskGraphic = false;
+                var thumb = NewRect("Image", frame).gameObject.AddComponent<RawImage>();
+                Stretch(thumb.rectTransform);
                 thumb.texture = room.thumbnail;
                 thumb.raycastTarget = false;
-                var trt = thumb.rectTransform;
-                trt.anchorMin = new Vector2(0, 0.5f);
-                trt.anchorMax = new Vector2(0, 0.5f);
-                trt.pivot = new Vector2(0, 0.5f);
-                trt.sizeDelta = new Vector2(240, 120);
-                trt.anchoredPosition = new Vector2(15, 0);
 
-                var label = NewText(row, room.data.name, 38, TextAlignmentOptions.MidlineLeft);
+                bool canEdit = CanEdit;
+                var label = NewText(row, room.data.name, 34, TextAlignmentOptions.MidlineLeft, true);
+                label.textWrappingMode = TextWrappingModes.NoWrap;
                 label.raycastTarget = false;
                 var lrt = label.rectTransform;
                 lrt.anchorMin = new Vector2(0, 0);
                 lrt.anchorMax = new Vector2(1, 1);
-                lrt.offsetMin = new Vector2(275, 0);
-                lrt.offsetMax = new Vector2(-150, 0);
+                lrt.offsetMin = new Vector2(244, 0);
+                lrt.offsetMax = new Vector2(canEdit ? -110 : -20, 0);
 
-                var edit = MakeButton(row, "Edit", new Color(0, 0, 0, 0.35f), () =>
-                    ShowTextDialog("Room name", captured.data.name, "Type a name", newName =>
-                    {
-                        captured.data.name = newName;
-                        SaveProject();
-                        RefreshRoomList();
-                        RebuildMarkers(); // door labels show room names
-                    }));
-                edit.GetComponentInChildren<TextMeshProUGUI>().fontSize = 32;
-                var ert = (RectTransform)edit.transform;
-                ert.anchorMin = ert.anchorMax = new Vector2(1, 0.5f);
-                ert.pivot = new Vector2(1, 0.5f);
-                ert.sizeDelta = new Vector2(120, 90);
-                ert.anchoredPosition = new Vector2(-15, 0);
+                if (canEdit)
+                {
+                    var edit = MakeIconButton(row, penIcon, 84f, () =>
+                        ShowTextDialog("Room name", captured.data.name, "Type a name", newName =>
+                        {
+                            captured.data.name = newName;
+                            MarkDirty();
+                            RefreshRoomList();
+                            RebuildMarkers(); // door labels show room names
+                        }));
+                    var ert = (RectTransform)edit.transform;
+                    ert.anchorMin = ert.anchorMax = ert.pivot = new Vector2(1, 0.5f);
+                    ert.anchoredPosition = new Vector2(-16, 0);
+                }
             }
         }
 
@@ -1402,21 +1740,8 @@ namespace Viewer360
         // Dialogs (built on demand, one at a time)
         // =====================================================================
 
-        struct SheetAction
-        {
-            public string label;
-            public Color color;
-            public Action action;
-            public SheetAction(string label, Color color, Action action)
-            {
-                this.label = label;
-                this.color = color;
-                this.action = action;
-            }
-        }
-
         // Creates the dim background + box. Built inactive so input fields initialise after setup.
-        RectTransform BeginDialog(string title, float height)
+        RectTransform BeginDialog(string title, float width, float height)
         {
             CloseDialog();
             var dim = NewRect("Dialog", dialogLayer);
@@ -1427,15 +1752,14 @@ namespace Viewer360
             openDialog = dim.gameObject;
 
             var box = NewRect("Box", dim);
-            box.anchorMin = box.anchorMax = new Vector2(0.5f, 0.6f);
-            box.sizeDelta = new Vector2(900, height);
+            box.anchorMin = box.anchorMax = new Vector2(0.5f, 0.5f);
+            box.sizeDelta = new Vector2(width, height);
             var boxImg = box.gameObject.AddComponent<Image>();
-            boxImg.sprite = roundedSprite;
-            boxImg.type = Image.Type.Sliced;
-            boxImg.color = PanelColor;
+            Round(boxImg, 44f);
+            boxImg.color = SurfaceColor;
+            openDialogBox = box;
 
-            var t = NewText(box, title, 44, TextAlignmentOptions.MidlineLeft);
-            t.fontStyle = FontStyles.Bold;
+            var t = NewText(box, title, 44, TextAlignmentOptions.MidlineLeft, true);
             var trt = t.rectTransform;
             trt.anchorMin = new Vector2(0, 1);
             trt.anchorMax = new Vector2(1, 1);
@@ -1453,30 +1777,45 @@ namespace Viewer360
         {
             if (openDialog != null) Destroy(openDialog);
             openDialog = null;
+            openDialogBox = null;
         }
 
-        void AddDialogButtons(RectTransform box, string cancelLabel, string okLabel, Action onOk, Color? okColor = null)
+        void AddMessage(RectTransform box, string message)
         {
-            var cancel = MakeButton(box, cancelLabel, NeutralColor, CloseDialog);
-            var cancelRt = (RectTransform)cancel.transform;
-            cancelRt.anchorMin = new Vector2(0, 0);
-            cancelRt.anchorMax = new Vector2(0.5f, 0);
-            cancelRt.pivot = new Vector2(0.5f, 0);
-            cancelRt.offsetMin = new Vector2(40, 40);
-            cancelRt.offsetMax = new Vector2(-10, 160);
+            var msg = NewText(box, message, 34, TextAlignmentOptions.TopLeft);
+            msg.color = MutedTextColor;
+            var mrt = msg.rectTransform;
+            mrt.anchorMin = new Vector2(0, 0);
+            mrt.anchorMax = new Vector2(1, 1);
+            mrt.offsetMin = new Vector2(40, 180);
+            mrt.offsetMax = new Vector2(-40, -125);
+        }
 
-            var ok = MakeButton(box, okLabel, okColor ?? AccentColor, () => onOk());
-            var okRt = (RectTransform)ok.transform;
-            okRt.anchorMin = new Vector2(0.5f, 0);
-            okRt.anchorMax = new Vector2(1, 0);
-            okRt.pivot = new Vector2(0.5f, 0);
-            okRt.offsetMin = new Vector2(10, 40);
-            okRt.offsetMax = new Vector2(-40, 160);
+        // Evenly spaced pill buttons along the bottom of a dialog box.
+        void AddButtonRow(RectTransform box, params SheetAction[] actions)
+        {
+            var row = NewRect("Buttons", box);
+            row.anchorMin = new Vector2(0, 0);
+            row.anchorMax = new Vector2(1, 0);
+            row.pivot = new Vector2(0.5f, 0);
+            row.offsetMin = new Vector2(40, 40);
+            row.offsetMax = new Vector2(-40, 152);
+            var hlg = row.gameObject.AddComponent<HorizontalLayoutGroup>();
+            hlg.spacing = 20;
+            hlg.childControlWidth = true;
+            hlg.childControlHeight = true;
+            hlg.childForceExpandWidth = true;
+            hlg.childForceExpandHeight = true;
+            foreach (SheetAction a in actions)
+            {
+                Action act = a.action;
+                MakePillButton(row, a.label, a.color, 112f, () => { if (act != null) act(); });
+            }
         }
 
         void ShowTextDialog(string title, string initial, string placeholder, Action<string> onSave)
         {
-            RectTransform box = BeginDialog(title, 470);
+            RectTransform box = BeginDialog(title, 900, 470);
             TMP_InputField input = MakeInputField(box, placeholder, initial, new Vector2(40, -250), new Vector2(-40, -130));
             Action save = () =>
             {
@@ -1485,40 +1824,37 @@ namespace Viewer360
                 if (value.Length > 0) onSave(value);
             };
             input.onSubmit.AddListener(_ => { if (openDialog != null) save(); });
-            AddDialogButtons(box, "Cancel", "Save", save);
+            AddButtonRow(box,
+                new SheetAction("Cancel", NeutralColor, CloseDialog),
+                new SheetAction("Save", AccentColor, save));
             EndDialog();
             input.Select();
             input.ActivateInputField();
         }
 
-        void ShowConfirm(string title, string message, string confirmLabel, Action onConfirm)
+        void ShowConfirm(string title, string message, string confirmLabel, Color confirmColor, Action onConfirm)
         {
-            RectTransform box = BeginDialog(title, 520);
-            var msg = NewText(box, message, 34, TextAlignmentOptions.TopLeft);
-            msg.color = new Color(1, 1, 1, 0.8f);
-            var mrt = msg.rectTransform;
-            mrt.anchorMin = new Vector2(0, 0);
-            mrt.anchorMax = new Vector2(1, 1);
-            mrt.offsetMin = new Vector2(40, 190);
-            mrt.offsetMax = new Vector2(-40, -130);
-            AddDialogButtons(box, "Cancel", confirmLabel, () => { CloseDialog(); onConfirm(); }, DangerColor);
+            RectTransform box = BeginDialog(title, 900, 520);
+            AddMessage(box, message);
+            AddButtonRow(box,
+                new SheetAction("Cancel", NeutralColor, CloseDialog),
+                new SheetAction(confirmLabel, confirmColor, () => { CloseDialog(); onConfirm(); }));
             EndDialog();
         }
 
         void ShowActionSheet(string title, params SheetAction[] actions)
         {
-            float rowH = 130f, gap = 20f;
-            float height = 150f + actions.Length * (rowH + gap) + rowH + 40f;
-            RectTransform box = BeginDialog(title, height);
-            box.anchorMin = box.anchorMax = new Vector2(0.5f, 0.5f);
+            const float rowH = 112f, gap = 20f;
+            float height = 140f + (actions.Length + 1) * (rowH + gap) + 30f;
+            RectTransform box = BeginDialog(title, 800, height);
 
-            float y = -140f;
+            float y = -130f;
             for (int i = 0; i <= actions.Length; i++)
             {
                 bool isCancel = i == actions.Length;
                 SheetAction a = isCancel ? new SheetAction("Cancel", new Color(1, 1, 1, 0.08f), null) : actions[i];
                 Action act = a.action;
-                var b = MakeButton(box, a.label, a.color, () =>
+                var b = MakePillButton(box, a.label, a.color, rowH, () =>
                 {
                     CloseDialog();
                     if (act != null) act();
@@ -1542,23 +1878,22 @@ namespace Viewer360
             inputRt.offsetMin = offsetMin;
             inputRt.offsetMax = offsetMax;
             var bg = inputRt.gameObject.AddComponent<Image>();
-            bg.sprite = roundedSprite;
-            bg.type = Image.Type.Sliced;
-            bg.color = new Color(1, 1, 1, 0.12f);
+            Pill(bg, offsetMax.y - offsetMin.y);
+            bg.color = new Color(1, 1, 1, 0.08f);
 
             var area = NewRect("Text Area", inputRt);
             Stretch(area);
-            area.offsetMin = new Vector2(25, 10);
-            area.offsetMax = new Vector2(-25, -10);
+            area.offsetMin = new Vector2(44, 10);
+            area.offsetMax = new Vector2(-44, -10);
             area.gameObject.AddComponent<RectMask2D>();
 
-            var placeholder = NewText(area, placeholderText, 42, TextAlignmentOptions.MidlineLeft);
-            placeholder.color = new Color(1, 1, 1, 0.4f);
+            var placeholder = NewText(area, placeholderText, 40, TextAlignmentOptions.MidlineLeft);
+            placeholder.color = new Color(MutedTextColor.r, MutedTextColor.g, MutedTextColor.b, 0.7f);
             placeholder.textWrappingMode = TextWrappingModes.NoWrap;
             placeholder.raycastTarget = false;
             Stretch(placeholder.rectTransform);
 
-            var text = NewText(area, "", 42, TextAlignmentOptions.MidlineLeft);
+            var text = NewText(area, "", 40, TextAlignmentOptions.MidlineLeft);
             text.textWrappingMode = TextWrappingModes.NoWrap;
             text.overflowMode = TextOverflowModes.Overflow;
             Stretch(text.rectTransform);
@@ -1569,13 +1904,13 @@ namespace Viewer360
             input.placeholder = placeholder;
             input.targetGraphic = bg;
             input.fontAsset = text.font;
-            input.pointSize = 42;
+            input.pointSize = 40;
             input.characterLimit = 40;
             input.lineType = TMP_InputField.LineType.SingleLine;
             input.caretWidth = 3;
             input.customCaretColor = true;
-            input.caretColor = Color.white;
-            input.selectionColor = new Color(AccentColor.r, AccentColor.g, AccentColor.b, 0.5f);
+            input.caretColor = AccentColor;
+            input.selectionColor = new Color(AccentColor.r, AccentColor.g, AccentColor.b, 0.45f);
             input.text = initial ?? "";
             return input;
         }
@@ -1591,9 +1926,9 @@ namespace Viewer360
             var canvas = canvasGo.AddComponent<Canvas>();
             canvas.renderMode = RenderMode.ScreenSpaceOverlay;
             canvas.sortingOrder = 100;
-            var scaler = canvasGo.AddComponent<CanvasScaler>();
+            scaler = canvasGo.AddComponent<CanvasScaler>();
             scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
-            scaler.referenceResolution = new Vector2(1080, 1920);
+            scaler.referenceResolution = Screen.width > Screen.height ? new Vector2(1920, 1080) : new Vector2(1080, 1920);
             scaler.matchWidthOrHeight = 0.5f;
             raycaster = canvasGo.AddComponent<GraphicRaycaster>();
             canvasRoot = (RectTransform)canvasGo.transform;
@@ -1608,16 +1943,15 @@ namespace Viewer360
             var overlaySafe = NewSafeArea("Overlay Safe Area", canvasRoot);
             var hint = NewRect("Hint", overlaySafe);
             hint.anchorMin = hint.anchorMax = hint.pivot = new Vector2(0.5f, 1);
-            hint.sizeDelta = new Vector2(680, 140);
-            hint.anchoredPosition = new Vector2(-60, -30);
+            hint.sizeDelta = new Vector2(700, 130);
+            hint.anchoredPosition = new Vector2(0, -180);
             var hintImg = hint.gameObject.AddComponent<Image>();
-            hintImg.sprite = roundedSprite;
-            hintImg.type = Image.Type.Sliced;
-            hintImg.color = PanelColor;
+            Round(hintImg, 36f);
+            hintImg.color = SurfaceColor;
             hintImg.raycastTarget = false;
             hintText = NewText(hint, "", 32, TextAlignmentOptions.Center);
             hintText.raycastTarget = false;
-            Stretch(hintText.rectTransform, 20);
+            Stretch(hintText.rectTransform, 24);
             hintBox = hint.gameObject;
             hintBox.SetActive(false);
 
@@ -1633,42 +1967,116 @@ namespace Viewer360
             var home = NewRect("Home Screen", canvasRoot);
             Stretch(home);
             var bg = home.gameObject.AddComponent<Image>();
-            bg.color = BackgroundColor; // raycast target: blocks dragging behind it
+            bg.color = BackgroundColor; // raycast target: blocks touches behind it
             homeScreen = home.gameObject;
 
             var safe = NewSafeArea("Home Safe Area", home);
 
-            var title = NewText(safe, AppTitle, 90, TextAlignmentOptions.MidlineLeft);
-            title.fontStyle = FontStyles.Bold;
-            var trt = title.rectTransform;
-            trt.anchorMin = new Vector2(0, 1);
-            trt.anchorMax = new Vector2(1, 1);
-            trt.offsetMin = new Vector2(50, -190);
-            trt.offsetMax = new Vector2(-50, -60);
+            // The whole page scrolls: header + grid.
+            homeContent = MakeScrollList(safe, Vector2.zero, Vector2.zero, 0f);
+            homeLayout = homeContent.GetComponent<VerticalLayoutGroup>();
+            homeLayout.padding = new RectOffset(40, 40, 50, 60);
+            homeLayout.spacing = 28;
+            homeLayout.childAlignment = TextAnchor.UpperCenter;
 
-            var sub = NewText(safe, "360° room tours", 36, TextAlignmentOptions.MidlineLeft);
-            sub.color = new Color(1, 1, 1, 0.6f);
-            var srt = sub.rectTransform;
-            srt.anchorMin = new Vector2(0, 1);
-            srt.anchorMax = new Vector2(1, 1);
-            srt.offsetMin = new Vector2(50, -250);
-            srt.offsetMax = new Vector2(-50, -190);
+            var title = NewText(homeContent, AppTitle, 84, TextAlignmentOptions.Center, true);
+            title.gameObject.AddComponent<LayoutElement>().preferredHeight = 110;
 
-            var add = MakeButton(safe, "+  New project", AccentColor, ShowNewProjectDialog);
-            var art = (RectTransform)add.transform;
-            art.anchorMin = new Vector2(0, 1);
-            art.anchorMax = new Vector2(0.62f, 1);
-            art.offsetMin = new Vector2(50, -420);
-            art.offsetMax = new Vector2(-10, -290);
+            var sub = NewText(homeContent, "360° room tours", 34, TextAlignmentOptions.Center);
+            sub.color = MutedTextColor;
+            sub.gameObject.AddComponent<LayoutElement>().preferredHeight = 44;
 
-            var import = MakeButton(safe, "Import", NeutralColor, OnImportPressed);
-            var irt = (RectTransform)import.transform;
-            irt.anchorMin = new Vector2(0.62f, 1);
-            irt.anchorMax = new Vector2(1, 1);
-            irt.offsetMin = new Vector2(10, -420);
-            irt.offsetMax = new Vector2(-50, -290);
+            BuildModeSwitch(homeContent);
 
-            projectListContent = MakeScrollList(safe, new Vector2(50, 40), new Vector2(-50, -460), 24);
+            // Buttons row
+            var row = NewRect("Actions", homeContent);
+            row.gameObject.AddComponent<LayoutElement>().preferredHeight = 112;
+            var hlg = row.gameObject.AddComponent<HorizontalLayoutGroup>();
+            hlg.spacing = 20;
+            hlg.childControlWidth = true;
+            hlg.childControlHeight = true;
+            hlg.childForceExpandWidth = false;
+            hlg.childForceExpandHeight = true;
+
+            var add = MakePillButton(row, "+  New project", AccentColor, 112f, ShowNewProjectDialog);
+            add.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1.6f;
+            newProjectButton = add.gameObject;
+            var import = MakePillButton(row, "Import", NeutralColor, 112f, OnImportPressed);
+            import.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+
+            var emptyText = NewText(homeContent, "", 36, TextAlignmentOptions.Center);
+            emptyText.color = MutedTextColor;
+            emptyText.gameObject.AddComponent<LayoutElement>().preferredHeight = 260;
+            homeEmptyText = emptyText.gameObject;
+
+            // Project grid: square cards, column count set by Relayout().
+            var gridRt = NewRect("Projects", homeContent);
+            projectGrid = gridRt.gameObject.AddComponent<GridLayoutGroup>();
+            projectGrid.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
+            projectGrid.constraintCount = 2;
+            projectGrid.spacing = new Vector2(28, 28);
+            projectGrid.cellSize = new Vector2(480, 480);
+            projectGrid.childAlignment = TextAnchor.UpperLeft;
+            projectGridGroup = gridRt.gameObject.AddComponent<CanvasGroup>();
+        }
+
+        // Segmented control: Client (left, person icon) | Creator (right, paper & pen icon).
+        void BuildModeSwitch(RectTransform parent)
+        {
+            var holder = NewRect("Mode Switch Row", parent);
+            holder.gameObject.AddComponent<LayoutElement>().preferredHeight = 104;
+
+            var sw = NewRect("Mode Switch", holder);
+            sw.anchorMin = sw.anchorMax = new Vector2(0.5f, 0.5f);
+            sw.sizeDelta = new Vector2(600, 104);
+            var swBg = sw.gameObject.AddComponent<Image>();
+            Pill(swBg, 104f);
+            swBg.color = CardColor;
+
+            modeIndicator = NewRect("Indicator", sw);
+            modeIndicator.offsetMin = new Vector2(8, 8);
+            modeIndicator.offsetMax = new Vector2(-8, -8);
+            var indImg = modeIndicator.gameObject.AddComponent<Image>();
+            Pill(indImg, 88f);
+            indImg.color = AccentColor;
+            indImg.raycastTarget = false;
+
+            BuildModeSegment(sw, "Client", personIcon, 0f, false, out clientLabel, out clientIcon);
+            BuildModeSegment(sw, "Creator", creatorModeIcon, 0.5f, true, out creatorLabel, out creatorIcon);
+        }
+
+        void BuildModeSegment(RectTransform sw, string label, Sprite icon, float x, bool creator,
+            out TextMeshProUGUI labelText, out Image iconImage)
+        {
+            var seg = NewRect(label, sw);
+            seg.anchorMin = new Vector2(x, 0f);
+            seg.anchorMax = new Vector2(x + 0.5f, 1f);
+            seg.offsetMin = seg.offsetMax = Vector2.zero;
+            var hit = seg.gameObject.AddComponent<Image>();
+            hit.color = new Color(0, 0, 0, 0); // invisible, but catches taps
+            var btn = seg.gameObject.AddComponent<Button>();
+            btn.targetGraphic = hit;
+            btn.transition = Selectable.Transition.None;
+            btn.onClick.AddListener(() => SetCreatorMode(creator));
+
+            var hlg = seg.gameObject.AddComponent<HorizontalLayoutGroup>();
+            hlg.childAlignment = TextAnchor.MiddleCenter;
+            hlg.spacing = 14;
+            hlg.childControlWidth = false;
+            hlg.childControlHeight = false;
+            hlg.childForceExpandWidth = false;
+            hlg.childForceExpandHeight = false;
+
+            iconImage = NewRect("Icon", seg).gameObject.AddComponent<Image>();
+            iconImage.sprite = icon;
+            iconImage.preserveAspect = true;
+            iconImage.raycastTarget = false;
+            iconImage.rectTransform.sizeDelta = new Vector2(46, 46);
+
+            labelText = NewText(seg, label, 34, TextAlignmentOptions.MidlineLeft, true);
+            labelText.raycastTarget = false;
+            labelText.textWrappingMode = TextWrappingModes.NoWrap;
+            labelText.rectTransform.sizeDelta = new Vector2(150, 60);
         }
 
         void BuildViewerUI()
@@ -1683,77 +2091,57 @@ namespace Viewer360
 
             var safe = NewSafeArea("Viewer Safe Area", root);
 
-            // --- Menu button (top right) ---
-            var menuRt = NewRect("Menu Button", safe);
+            // --- Round menu button (top right) ---
+            var menuBtn = MakeIconButton(safe, menuIcon, 112f, () => SetMenuOpen(!menuPanel.activeSelf));
+            menuBtn.GetComponent<Image>().color = SurfaceColor;
+            var menuRt = (RectTransform)menuBtn.transform;
             menuRt.anchorMin = menuRt.anchorMax = menuRt.pivot = new Vector2(1, 1);
-            menuRt.sizeDelta = new Vector2(120, 120);
             menuRt.anchoredPosition = new Vector2(-30, -30);
-            var menuImg = menuRt.gameObject.AddComponent<Image>();
-            menuImg.sprite = roundedSprite;
-            menuImg.type = Image.Type.Sliced;
-            menuImg.color = PanelColor;
-            var menuBtn = menuRt.gameObject.AddComponent<Button>();
-            menuBtn.targetGraphic = menuImg;
-            menuBtn.onClick.AddListener(() => SetMenuOpen(!menuPanel.activeSelf));
-            for (int i = 0; i < 3; i++)
-            {
-                var bar = NewRect("Bar", menuRt);
-                bar.anchorMin = bar.anchorMax = new Vector2(0.5f, 0.5f);
-                bar.sizeDelta = new Vector2(60, 9);
-                bar.anchoredPosition = new Vector2(0, (1 - i) * 20);
-                var barImg = bar.gameObject.AddComponent<Image>();
-                barImg.sprite = whiteSprite;
-                barImg.raycastTarget = false;
-            }
-            menuButton = menuRt.gameObject;
+            menuButton = menuBtn.gameObject;
 
-            // --- Menu panel ---
-            var panel = NewRect("Menu Panel", safe);
-            panel.anchorMin = new Vector2(1, 0);
-            panel.anchorMax = new Vector2(1, 1);
-            panel.pivot = new Vector2(1, 1);
-            panel.offsetMin = new Vector2(-700, 40);
-            panel.offsetMax = new Vector2(-30, -170);
-            var panelImg = panel.gameObject.AddComponent<Image>();
-            panelImg.sprite = roundedSprite;
-            panelImg.type = Image.Type.Sliced;
-            panelImg.color = PanelColor;
-            menuPanel = panel.gameObject;
+            // --- Menu panel (right side, stacked with a layout group) ---
+            menuPanelRect = NewRect("Menu Panel", safe);
+            menuPanelRect.anchorMin = new Vector2(1, 0);
+            menuPanelRect.anchorMax = new Vector2(1, 1);
+            menuPanelRect.pivot = new Vector2(1, 1);
+            menuPanelRect.offsetMin = new Vector2(-700, 30);
+            menuPanelRect.offsetMax = new Vector2(-30, -160);
+            var panelImg = menuPanelRect.gameObject.AddComponent<Image>();
+            Round(panelImg, 44f);
+            panelImg.color = SurfaceColor;
+            menuPanel = menuPanelRect.gameObject;
+            var vlg = menuPanel.AddComponent<VerticalLayoutGroup>();
+            vlg.padding = new RectOffset(28, 28, 26, 28);
+            vlg.spacing = 18;
+            vlg.childControlWidth = true;
+            vlg.childControlHeight = true;
+            vlg.childForceExpandWidth = true;
+            vlg.childForceExpandHeight = false;
 
-            menuTitle = NewText(panel, "", 44, TextAlignmentOptions.MidlineLeft);
-            menuTitle.fontStyle = FontStyles.Bold;
-            var titleRt = menuTitle.rectTransform;
-            titleRt.anchorMin = new Vector2(0, 1);
-            titleRt.anchorMax = new Vector2(1, 1);
-            titleRt.offsetMin = new Vector2(30, -100);
-            titleRt.offsetMax = new Vector2(-30, -20);
+            menuTitle = NewText(menuPanelRect, "", 42, TextAlignmentOptions.MidlineLeft, true);
+            menuTitle.textWrappingMode = TextWrappingModes.NoWrap;
+            menuTitle.gameObject.AddComponent<LayoutElement>().preferredHeight = 70;
 
-            var homeBtn = MakeButton(panel, "Home", NeutralColor, () => { SetMenuOpen(false); ShowHome(); });
-            var hrt = (RectTransform)homeBtn.transform;
-            hrt.anchorMin = new Vector2(0, 1);
-            hrt.anchorMax = new Vector2(0.5f, 1);
-            hrt.offsetMin = new Vector2(25, -210);
-            hrt.offsetMax = new Vector2(-8, -110);
+            var navRow = NewRect("Nav", menuPanelRect);
+            navRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 96;
+            var navHlg = navRow.gameObject.AddComponent<HorizontalLayoutGroup>();
+            navHlg.spacing = 16;
+            navHlg.childControlWidth = true;
+            navHlg.childControlHeight = true;
+            navHlg.childForceExpandWidth = true;
+            navHlg.childForceExpandHeight = true;
+            MakePillButton(navRow, "Home", NeutralColor, 96f, () => { SetMenuOpen(false); RequestGoHome(); });
+            menuExportButton = MakePillButton(navRow, "Export", NeutralColor, 96f, OnViewerExportPressed).gameObject;
 
-            var exportBtn = MakeButton(panel, "Export", NeutralColor, () =>
-            {
-                SetMenuOpen(false);
-                if (project != null && mode == Mode.Viewing) StartCoroutine(ExportRoutine(project));
-            });
-            var ert = (RectTransform)exportBtn.transform;
-            ert.anchorMin = new Vector2(0.5f, 1);
-            ert.anchorMax = new Vector2(1, 1);
-            ert.offsetMin = new Vector2(8, -210);
-            ert.offsetMax = new Vector2(-25, -110);
+            var add = MakePillButton(menuPanelRect, "+  Add room", AccentColor, 104f, OnAddRoomPressed);
+            add.gameObject.AddComponent<LayoutElement>().preferredHeight = 104;
+            addButton = add.gameObject;
 
-            addButton = MakeButton(panel, "+  Add room", AccentColor, OnAddRoomPressed);
-            var addRt = (RectTransform)addButton.transform;
-            addRt.anchorMin = new Vector2(0, 1);
-            addRt.anchorMax = new Vector2(1, 1);
-            addRt.offsetMin = new Vector2(25, -340);
-            addRt.offsetMax = new Vector2(-25, -226);
+            BuildSensitivity(menuPanelRect);
 
-            roomListContent = MakeScrollList(panel, new Vector2(25, 25), new Vector2(-25, -365), 16);
+            var listHolder = NewRect("Rooms", menuPanelRect);
+            listHolder.gameObject.AddComponent<LayoutElement>().flexibleHeight = 1f;
+            roomListContent = MakeScrollList(listHolder, Vector2.zero, Vector2.zero, 14);
             menuPanel.SetActive(false);
 
             // --- Reticle: door icon fixed at screen center while placing ---
@@ -1761,67 +2149,160 @@ namespace Viewer360
             ret.anchorMin = ret.anchorMax = new Vector2(0.5f, 0.5f);
             ret.sizeDelta = new Vector2(190, 190);
             var retImg = ret.gameObject.AddComponent<Image>();
-            retImg.sprite = doorSprite;
+            retImg.sprite = doorIcon;
+            retImg.preserveAspect = true;
             retImg.raycastTarget = false;
             reticle = ret.gameObject;
 
-            // --- Placement bar (bottom) ---
-            var bar2 = NewRect("Placement Bar", safe);
-            bar2.anchorMin = new Vector2(0, 0);
-            bar2.anchorMax = new Vector2(1, 0);
-            bar2.pivot = new Vector2(0.5f, 0);
-            bar2.offsetMin = new Vector2(30, 40);
-            bar2.offsetMax = new Vector2(-30, 380);
-            var bar2Img = bar2.gameObject.AddComponent<Image>();
-            bar2Img.sprite = roundedSprite;
-            bar2Img.type = Image.Type.Sliced;
-            bar2Img.color = PanelColor;
-            placementBar = bar2.gameObject;
+            // --- Placement bar (bottom center, width set by Relayout) ---
+            placementBarRect = NewRect("Placement Bar", safe);
+            placementBarRect.anchorMin = placementBarRect.anchorMax = placementBarRect.pivot = new Vector2(0.5f, 0);
+            placementBarRect.sizeDelta = new Vector2(1000, 330);
+            placementBarRect.anchoredPosition = new Vector2(0, 30);
+            var barImg = placementBarRect.gameObject.AddComponent<Image>();
+            Round(barImg, 44f);
+            barImg.color = SurfaceColor;
+            placementBar = placementBarRect.gameObject;
 
-            placementText = NewText(bar2, "", 34, TextAlignmentOptions.Center);
+            placementText = NewText(placementBarRect, "", 32, TextAlignmentOptions.Center);
             var ptRt = placementText.rectTransform;
             ptRt.anchorMin = new Vector2(0, 1);
             ptRt.anchorMax = new Vector2(1, 1);
-            ptRt.offsetMin = new Vector2(30, -190);
-            ptRt.offsetMax = new Vector2(-30, -20);
+            ptRt.offsetMin = new Vector2(36, -180);
+            ptRt.offsetMax = new Vector2(-36, -24);
 
-            var place = MakeButton(bar2, "Place door", AccentColor, OnPlaceDoorPressed);
-            var placeRt = (RectTransform)place.transform;
-            placeRt.anchorMin = new Vector2(0.5f, 0);
-            placeRt.anchorMax = new Vector2(1, 0);
-            placeRt.offsetMin = new Vector2(10, 30);
-            placeRt.offsetMax = new Vector2(-30, 150);
-
-            var cancel = MakeButton(bar2, "Cancel", DangerColor, OnCancelPlacementPressed);
-            var cancelRt = (RectTransform)cancel.transform;
-            cancelRt.anchorMin = new Vector2(0, 0);
-            cancelRt.anchorMax = new Vector2(0.5f, 0);
-            cancelRt.offsetMin = new Vector2(30, 30);
-            cancelRt.offsetMax = new Vector2(-10, 150);
-            cancelButton = cancel.gameObject;
+            var buttons = NewRect("Buttons", placementBarRect);
+            buttons.anchorMin = new Vector2(0, 0);
+            buttons.anchorMax = new Vector2(1, 0);
+            buttons.pivot = new Vector2(0.5f, 0);
+            buttons.offsetMin = new Vector2(30, 30);
+            buttons.offsetMax = new Vector2(-30, 138);
+            var bHlg = buttons.gameObject.AddComponent<HorizontalLayoutGroup>();
+            bHlg.spacing = 20;
+            bHlg.childControlWidth = true;
+            bHlg.childControlHeight = true;
+            bHlg.childForceExpandWidth = true;
+            bHlg.childForceExpandHeight = true;
+            cancelButton = MakePillButton(buttons, "Cancel", NeutralColor, 108f, OnCancelPlacementPressed).gameObject;
+            MakePillButton(buttons, "Place door", AccentColor, 108f, OnPlaceDoorPressed);
 
             // --- Empty state ---
-            var empty = NewText(safe, "Open the menu (top right) and tap <b>Add room</b> to import your first 360° photo.", 42, TextAlignmentOptions.Center);
-            empty.raycastTarget = false;
-            var emptyRt = empty.rectTransform;
+            emptyStateText = NewText(safe, "", 40, TextAlignmentOptions.Center);
+            emptyStateText.raycastTarget = false;
+            var emptyRt = emptyStateText.rectTransform;
             emptyRt.anchorMin = emptyRt.anchorMax = new Vector2(0.5f, 0.5f);
             emptyRt.sizeDelta = new Vector2(800, 300);
-            emptyState = empty.gameObject;
+        }
+
+        void BuildSensitivity(RectTransform parent)
+        {
+            var block = NewRect("Sensitivity", parent);
+            block.gameObject.AddComponent<LayoutElement>().preferredHeight = 110;
+
+            var label = NewText(block, "Look sensitivity", 28, TextAlignmentOptions.TopLeft);
+            label.color = MutedTextColor;
+            label.raycastTarget = false;
+            var lrt = label.rectTransform;
+            lrt.anchorMin = new Vector2(0, 1);
+            lrt.anchorMax = new Vector2(1, 1);
+            lrt.offsetMin = new Vector2(8, -44);
+            lrt.offsetMax = new Vector2(-8, 0);
+
+            var sliderRt = NewRect("Slider", block);
+            sliderRt.anchorMin = new Vector2(0, 0);
+            sliderRt.anchorMax = new Vector2(1, 0);
+            sliderRt.pivot = new Vector2(0.5f, 0);
+            sliderRt.offsetMin = new Vector2(8, 0);
+            sliderRt.offsetMax = new Vector2(-8, 60);
+
+            var track = NewRect("Background", sliderRt);
+            track.anchorMin = new Vector2(0, 0.5f);
+            track.anchorMax = new Vector2(1, 0.5f);
+            track.sizeDelta = new Vector2(0, 12);
+            var trackImg = track.gameObject.AddComponent<Image>();
+            Pill(trackImg, 12f);
+            trackImg.color = NeutralColor;
+
+            var fillArea = NewRect("Fill Area", sliderRt);
+            fillArea.anchorMin = new Vector2(0, 0.5f);
+            fillArea.anchorMax = new Vector2(1, 0.5f);
+            fillArea.sizeDelta = new Vector2(0, 12);
+            var fill = NewRect("Fill", fillArea);
+            fill.anchorMin = Vector2.zero;
+            fill.anchorMax = new Vector2(0, 1);
+            fill.sizeDelta = Vector2.zero;
+            var fillImg = fill.gameObject.AddComponent<Image>();
+            Pill(fillImg, 12f);
+            fillImg.color = AccentColor;
+            fillImg.raycastTarget = false;
+
+            var handleArea = NewRect("Handle Slide Area", sliderRt);
+            Stretch(handleArea);
+            handleArea.offsetMin = new Vector2(24, 0);
+            handleArea.offsetMax = new Vector2(-24, 0);
+            var handle = NewRect("Handle", handleArea);
+            handle.anchorMin = new Vector2(0, 0);
+            handle.anchorMax = new Vector2(0, 1);
+            handle.sizeDelta = new Vector2(48, 0);
+            var handleImg = handle.gameObject.AddComponent<Image>();
+            handleImg.sprite = circleSprite;
+            handleImg.preserveAspect = true;
+            handleImg.color = Color.white;
+
+            sensitivitySlider = sliderRt.gameObject.AddComponent<Slider>();
+            sensitivitySlider.fillRect = fill;
+            sensitivitySlider.handleRect = handle;
+            sensitivitySlider.targetGraphic = handleImg;
+            sensitivitySlider.direction = Slider.Direction.LeftToRight;
+            sensitivitySlider.minValue = 0.3f;
+            sensitivitySlider.maxValue = 2.5f;
+            sensitivitySlider.SetValueWithoutNotify(sensitivity);
+            sensitivitySlider.onValueChanged.AddListener(v =>
+            {
+                sensitivity = v;
+                PlayerPrefs.SetFloat(PrefSensitivity, v);
+            });
+        }
+
+        // Called when the canvas size changes (rotation, split screen, different devices).
+        void Relayout()
+        {
+            if (canvasRoot.rect.width < 100f || canvasRoot.rect.height < 100f) return; // canvas not sized yet
+            laidOutSize = canvasRoot.rect.size;
+            float safeFraction = safeAreas.Count > 0 ? safeAreas[0].anchorMax.x - safeAreas[0].anchorMin.x : 1f;
+            float width = laidOutSize.x * Mathf.Max(0.1f, safeFraction);
+
+            // Home: centered content column, at most 1500 wide, with as many square columns as fit.
+            const float minCard = 340f, spacing = 28f;
+            float side = Mathf.Max(40f, (width - 1500f) / 2f);
+            float inner = width - side * 2f;
+            int cols = Mathf.Clamp(Mathf.FloorToInt((inner + spacing) / (minCard + spacing)), 2, 6);
+            float cell = Mathf.Floor((inner - spacing * (cols - 1)) / cols);
+            homeLayout.padding = new RectOffset(Mathf.RoundToInt(side), Mathf.RoundToInt(side), 50, 60);
+            projectGrid.constraintCount = cols;
+            projectGrid.cellSize = new Vector2(cell, cell);
+            LayoutRebuilder.MarkLayoutForRebuild(homeContent);
+
+            // Viewer
+            float panelWidth = Mathf.Min(700f, width - 60f);
+            menuPanelRect.offsetMin = new Vector2(-30f - panelWidth, menuPanelRect.offsetMin.y);
+            placementBarRect.sizeDelta = new Vector2(Mathf.Min(1000f, width - 60f), placementBarRect.sizeDelta.y);
         }
 
         // Vertical scrolling list. Returns the content rect to add rows to.
         RectTransform MakeScrollList(RectTransform parent, Vector2 offsetMin, Vector2 offsetMax, float spacing)
         {
-            var scrollRt = NewRect("List", parent);
+            var scrollRt = NewRect("Scroll View", parent);
             scrollRt.anchorMin = new Vector2(0, 0);
             scrollRt.anchorMax = new Vector2(1, 1);
             scrollRt.offsetMin = offsetMin;
             scrollRt.offsetMax = offsetMax;
             var scrollImg = scrollRt.gameObject.AddComponent<Image>();
-            scrollImg.color = new Color(0, 0, 0, 0.001f); // catches drags so the list scrolls
+            scrollImg.color = new Color(0, 0, 0, 0); // catches drags so the list scrolls
             var scroll = scrollRt.gameObject.AddComponent<ScrollRect>();
             scroll.horizontal = false;
-            scroll.movementType = ScrollRect.MovementType.Clamped;
+            scroll.movementType = ScrollRect.MovementType.Elastic;
+            scroll.scrollSensitivity = 30f;
 
             var viewport = NewRect("Viewport", scrollRt);
             Stretch(viewport);
@@ -1867,6 +2348,7 @@ namespace Viewer360
                 rt.anchorMax = max;
                 rt.offsetMin = rt.offsetMax = Vector2.zero;
             }
+            laidOutSize = Vector2.zero; // safe area changed: lay out again
         }
 
         // ---- UI helpers ----
@@ -1887,83 +2369,222 @@ namespace Viewer360
             rt.offsetMax = new Vector2(-padding, -padding);
         }
 
-        static TextMeshProUGUI NewText(Transform parent, string text, float size, TextAlignmentOptions align)
+        TextMeshProUGUI NewText(Transform parent, string text, float size, TextAlignmentOptions align, bool strong = false)
         {
             var tmp = NewRect("Text", parent).gameObject.AddComponent<TextMeshProUGUI>();
+            TMP_FontAsset font = strong ? strongFont : regularFont;
+            if (font != null) tmp.font = font;
+            if (strong && (font == null || strongFont == regularFont)) tmp.fontStyle = FontStyles.Bold;
             tmp.text = text;
             tmp.fontSize = size;
             tmp.alignment = align;
-            tmp.color = Color.white;
+            tmp.color = TextColor;
             tmp.textWrappingMode = TextWrappingModes.Normal;
             tmp.overflowMode = TextOverflowModes.Ellipsis;
             return tmp;
         }
 
-        Button MakeButton(Transform parent, string label, Color color, UnityAction onClick)
+        // Wide button with fully round ends.
+        Button MakePillButton(Transform parent, string label, Color color, float height, UnityAction onClick)
         {
             var rt = NewRect("Button " + label, parent);
+            rt.sizeDelta = new Vector2(rt.sizeDelta.x, height);
             var img = rt.gameObject.AddComponent<Image>();
-            img.sprite = roundedSprite;
-            img.type = Image.Type.Sliced;
+            Pill(img, height);
             img.color = color;
             var btn = rt.gameObject.AddComponent<Button>();
             btn.targetGraphic = img;
             if (onClick != null) btn.onClick.AddListener(onClick);
-            var text = NewText(rt, label, 40, TextAlignmentOptions.Center);
-            text.fontStyle = FontStyles.Bold;
+            var text = NewText(rt, label, 36, TextAlignmentOptions.Center, true);
+            text.textWrappingMode = TextWrappingModes.NoWrap;
             text.raycastTarget = false;
-            Stretch(text.rectTransform);
+            Stretch(text.rectTransform, 8f);
             return btn;
         }
 
-        // ---- Generated sprites (no image assets needed) ----
-
-        void CreateSprites()
+        // Small circular button with an icon.
+        Button MakeIconButton(Transform parent, Sprite icon, float size, UnityAction onClick)
         {
-            var white = new Texture2D(4, 4, TextureFormat.RGBA32, false);
-            var px = new Color32[16];
-            for (int i = 0; i < px.Length; i++) px[i] = new Color32(255, 255, 255, 255);
-            white.SetPixels32(px);
-            white.Apply();
-            whiteSprite = Sprite.Create(white, new Rect(0, 0, 4, 4), new Vector2(0.5f, 0.5f));
+            var rt = NewRect("Icon Button", parent);
+            rt.sizeDelta = new Vector2(size, size);
+            var img = rt.gameObject.AddComponent<Image>();
+            img.sprite = circleSprite;
+            img.color = SubtleColor;
+            var btn = rt.gameObject.AddComponent<Button>();
+            btn.targetGraphic = img;
+            if (onClick != null) btn.onClick.AddListener(onClick);
+            var iconRt = NewRect("Icon", rt);
+            iconRt.anchorMin = iconRt.anchorMax = new Vector2(0.5f, 0.5f);
+            iconRt.sizeDelta = new Vector2(size * 0.5f, size * 0.5f);
+            var iconImg = iconRt.gameObject.AddComponent<Image>();
+            iconImg.sprite = icon;
+            iconImg.preserveAspect = true;
+            iconImg.raycastTarget = false;
+            return btn;
+        }
 
-            // Rounded rectangle, 9-sliced.
-            const int R = 64, radius = 24;
-            var rounded = new Texture2D(R, R, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp };
-            for (int y = 0; y < R; y++)
-            for (int x = 0; x < R; x++)
-            {
-                float cx = Mathf.Clamp(x + 0.5f, radius, R - radius);
-                float cy = Mathf.Clamp(y + 0.5f, radius, R - radius);
-                float d = Vector2.Distance(new Vector2(x + 0.5f, y + 0.5f), new Vector2(cx, cy));
-                float a = Mathf.Clamp01(radius - d + 0.5f);
-                rounded.SetPixel(x, y, new Color(1, 1, 1, a));
-            }
-            rounded.Apply();
-            roundedSprite = Sprite.Create(rounded, new Rect(0, 0, R, R), new Vector2(0.5f, 0.5f), 100f, 0,
-                SpriteMeshType.FullRect, new Vector4(radius, radius, radius, radius));
+        // 9-sliced circle: the corners become exactly half the height, so the ends are half circles.
+        void Pill(Image img, float height)
+        {
+            img.sprite = circleSprite;
+            img.type = Image.Type.Sliced;
+            img.pixelsPerUnitMultiplier = CircleSpriteRadius * 2f / Mathf.Max(1f, height);
+        }
 
-            // Door icon: dark circle, white door frame, blue door panel, knob.
-            const int S = 256;
-            var door = new Texture2D(S, S, TextureFormat.RGBA32, true) { wrapMode = TextureWrapMode.Clamp };
-            var c = new Vector2(S / 2f, S / 2f);
-            var ring = Color.white;
-            var bgCol = new Color(0.06f, 0.07f, 0.09f, 0.75f);
-            for (int y = 0; y < S; y++)
-            for (int x = 0; x < S; x++)
+        void Round(Image img, float radius)
+        {
+            img.sprite = roundedSprite;
+            img.type = Image.Type.Sliced;
+            img.pixelsPerUnitMultiplier = RoundedSpriteRadius / Mathf.Max(1f, radius);
+        }
+
+        // =====================================================================
+        // Generated art: shapes and icons drawn with signed distance functions,
+        // so no image files are needed and edges stay smooth.
+        // Icon shapes follow the Material Symbols set (edit, more_horiz, person,
+        // edit_document, door_open, menu).
+        // =====================================================================
+
+        void CreateArt()
+        {
+            // Circle (also used 9-sliced for pills)
+            circleSprite = MakeSprite(Rasterize(128, p => SdCircle(p, new Vector2(0.5f, 0.5f), 0.5f), false), 64f);
+
+            // Rounded rectangle, radius 40 px in a 128 px texture
+            float r = RoundedSpriteRadius / 128f;
+            roundedSprite = MakeSprite(Rasterize(128, p => SdBox(p, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), r), false), RoundedSpriteRadius);
+
+            doorIcon = MakeSprite(Rasterize(256, SdDoor, true), 0f);
+            penIcon = MakeSprite(Rasterize(128, SdPen, false), 0f);
+            dotsIcon = MakeSprite(Rasterize(128, p =>
+                Mathf.Min(SdCircle(p, new Vector2(0.22f, 0.5f), 0.085f),
+                Mathf.Min(SdCircle(p, new Vector2(0.5f, 0.5f), 0.085f),
+                          SdCircle(p, new Vector2(0.78f, 0.5f), 0.085f))), false), 0f);
+            personIcon = MakeSprite(Rasterize(128, p =>
+                Mathf.Min(SdCircle(p, new Vector2(0.5f, 0.69f), 0.17f),
+                          SdBox(p, new Vector2(0.5f, 0.25f), new Vector2(0.32f, 0.16f), 0.13f)), false), 0f);
+            creatorModeIcon = MakeSprite(Rasterize(128, SdPaperAndPen, false), 0f);
+            menuIcon = MakeSprite(Rasterize(128, p =>
+                Mathf.Min(SdSegment(p, new Vector2(0.24f, 0.31f), new Vector2(0.76f, 0.31f), 0.04f),
+                Mathf.Min(SdSegment(p, new Vector2(0.24f, 0.5f), new Vector2(0.76f, 0.5f), 0.04f),
+                          SdSegment(p, new Vector2(0.24f, 0.69f), new Vector2(0.76f, 0.69f), 0.04f))), false), 0f);
+
+            // Vertical gradient for the cards: opaque at the bottom, clear at the top (smooth ease).
+            gradientTexture = new Texture2D(4, 128, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp };
+            for (int y = 0; y < 128; y++)
             {
-                var p = new Vector2(x + 0.5f, y + 0.5f);
-                float dist = Vector2.Distance(p, c);
-                Color col = Color.clear;
-                if (dist < 124f) col = dist > 114f ? ring : bgCol;
-                if (x >= 82 && x < 174 && y >= 50 && y < 206) col = ring;            // frame
-                if (x >= 94 && x < 162 && y >= 50 && y < 194) col = AccentColor;     // panel
-                if (Vector2.Distance(p, new Vector2(148, 122)) < 8f) col = ring;     // knob
-                if (dist >= 124f) col = new Color(1f, 1f, 1f, Mathf.Clamp01(125f - dist)); // soft edge
-                door.SetPixel(x, y, col);
+                float t = 1f - y / 127f;
+                float a = t * t * (3f - 2f * t);
+                for (int x = 0; x < 4; x++) gradientTexture.SetPixel(x, y, new Color(1, 1, 1, a));
             }
-            door.Apply(true);
-            doorSprite = Sprite.Create(door, new Rect(0, 0, S, S), new Vector2(0.5f, 0.5f));
+            gradientTexture.Apply();
+        }
+
+        // Door slightly open: frame on three sides, a leaf swung toward the viewer, a knob hole.
+        static float SdDoor(Vector2 p)
+        {
+            float w = 0.032f;
+            float frame = Mathf.Min(SdSegment(p, new Vector2(0.27f, 0.08f), new Vector2(0.27f, 0.90f), w),
+                          Mathf.Min(SdSegment(p, new Vector2(0.27f, 0.90f), new Vector2(0.73f, 0.90f), w),
+                                    SdSegment(p, new Vector2(0.73f, 0.90f), new Vector2(0.73f, 0.08f), w)));
+            float leaf = SdPolygon(p, new[]
+            {
+                new Vector2(0.29f, 0.10f), new Vector2(0.60f, 0.03f),
+                new Vector2(0.60f, 0.96f), new Vector2(0.29f, 0.88f),
+            });
+            float knob = SdCircle(p, new Vector2(0.53f, 0.49f), 0.028f);
+            leaf = Mathf.Max(leaf, -knob);
+            return Mathf.Min(frame, leaf);
+        }
+
+        static float SdPen(Vector2 p)
+        {
+            Vector2 a = new Vector2(0.34f, 0.34f), b = new Vector2(0.76f, 0.76f);
+            float body = SdSegment(p, a, b, 0.085f);
+            float tip = SdPolygon(p, new[] { new Vector2(0.18f, 0.18f), new Vector2(0.37f, 0.25f), new Vector2(0.25f, 0.37f) });
+            float notch = SdSegment(p, new Vector2(0.58f, 0.72f), new Vector2(0.72f, 0.58f), 0.016f); // gap below the cap
+            return Mathf.Max(Mathf.Min(body, tip), -notch);
+        }
+
+        static float SdPaperAndPen(Vector2 p)
+        {
+            float paper = Mathf.Abs(SdBox(p, new Vector2(0.40f, 0.5f), new Vector2(0.24f, 0.33f), 0.05f)) - 0.035f;
+            float lines = Mathf.Min(SdSegment(p, new Vector2(0.28f, 0.64f), new Vector2(0.52f, 0.64f), 0.026f),
+                          Mathf.Min(SdSegment(p, new Vector2(0.28f, 0.52f), new Vector2(0.48f, 0.52f), 0.026f),
+                                    SdSegment(p, new Vector2(0.28f, 0.40f), new Vector2(0.40f, 0.40f), 0.026f)));
+            float pen = Mathf.Min(SdSegment(p, new Vector2(0.62f, 0.34f), new Vector2(0.86f, 0.70f), 0.055f),
+                                  SdPolygon(p, new[] { new Vector2(0.53f, 0.20f), new Vector2(0.66f, 0.27f), new Vector2(0.56f, 0.34f) }));
+            float drawing = Mathf.Min(paper, lines);
+            drawing = Mathf.Max(drawing, -(pen - 0.045f)); // gap around the pen
+            return Mathf.Min(drawing, pen);
+        }
+
+        static float SdCircle(Vector2 p, Vector2 c, float r) { return (p - c).magnitude - r; }
+
+        static float SdSegment(Vector2 p, Vector2 a, Vector2 b, float r)
+        {
+            Vector2 pa = p - a, ba = b - a;
+            float h = Mathf.Clamp01(Vector2.Dot(pa, ba) / Vector2.Dot(ba, ba));
+            return (pa - ba * h).magnitude - r;
+        }
+
+        static float SdBox(Vector2 p, Vector2 c, Vector2 half, float r)
+        {
+            Vector2 q = new Vector2(Mathf.Abs(p.x - c.x), Mathf.Abs(p.y - c.y)) - half + new Vector2(r, r);
+            Vector2 outside = new Vector2(Mathf.Max(q.x, 0f), Mathf.Max(q.y, 0f));
+            return outside.magnitude + Mathf.Min(Mathf.Max(q.x, q.y), 0f) - r;
+        }
+
+        // Exact signed distance to a simple polygon (Inigo Quilez).
+        static float SdPolygon(Vector2 p, Vector2[] v)
+        {
+            float d = Vector2.Dot(p - v[0], p - v[0]);
+            float s = 1f;
+            for (int i = 0, j = v.Length - 1; i < v.Length; j = i, i++)
+            {
+                Vector2 e = v[j] - v[i];
+                Vector2 w = p - v[i];
+                Vector2 b = w - e * Mathf.Clamp01(Vector2.Dot(w, e) / Vector2.Dot(e, e));
+                d = Mathf.Min(d, Vector2.Dot(b, b));
+                bool c1 = p.y >= v[i].y, c2 = p.y < v[j].y, c3 = e.x * w.y > e.y * w.x;
+                if ((c1 && c2 && c3) || (!c1 && !c2 && !c3)) s = -s;
+            }
+            return s * Mathf.Sqrt(d);
+        }
+
+        // White shape with 1 px anti-aliasing. Optional soft dark shadow so it reads on bright photos.
+        static Texture2D Rasterize(int size, Func<Vector2, float> sdf, bool shadow)
+        {
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, true) { wrapMode = TextureWrapMode.Clamp };
+            var px = new Color[size * size];
+            float pixel = 1f / size;
+            Vector2 shadowOffset = new Vector2(0.012f, -0.018f);
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    var p = new Vector2((x + 0.5f) / size, (y + 0.5f) / size);
+                    float a = Mathf.Clamp01(0.5f - sdf(p) / pixel);
+                    float s = 0f;
+                    if (shadow)
+                    {
+                        float d = sdf(p - shadowOffset);
+                        s = Mathf.Clamp01(1f - Mathf.Max(d, 0f) / 0.05f) * 0.55f;
+                    }
+                    float outA = a + s * (1f - a);
+                    float c = outA > 0f ? a / outA : 1f; // white over black shadow
+                    px[y * size + x] = new Color(c, c, c, outA);
+                }
+            }
+            tex.SetPixels(px);
+            tex.Apply(true);
+            return tex;
+        }
+
+        static Sprite MakeSprite(Texture2D tex, float border)
+        {
+            return Sprite.Create(tex, new Rect(0, 0, tex.width, tex.height), new Vector2(0.5f, 0.5f), 100f, 0,
+                SpriteMeshType.FullRect, new Vector4(border, border, border, border));
         }
 
         void OnDestroy()
