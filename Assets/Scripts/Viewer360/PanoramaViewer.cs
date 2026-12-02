@@ -415,7 +415,7 @@ namespace Viewer360
         bool pageAnimating;
         Vector2 swipeStart;
         float swipeStartTime;
-        float pageOffset;         // current horizontal page offset (canvas units)
+        float pagerX;             // current horizontal position of the two-page strip (canvas units)
 
         // ---- fonts ----
         TMP_FontAsset regularFont, strongFont;
@@ -461,14 +461,19 @@ namespace Viewer360
         TextMeshProUGUI emptyStateText;
 
         GameObject homeScreen;
-        RectTransform homePage;   // slides left/right with the finger
-        ScrollRect homeScroll;
-        RectTransform homeContent;
-        VerticalLayoutGroup homeLayout;
-        GridLayoutGroup projectGrid;
-        CanvasGroup projectGridGroup;
-        GameObject homeEmptyText;
-        GameObject newProjectButton;
+        // Two home pages side by side: [0] Client (left), [1] Creator (right).
+        class HomePageUI
+        {
+            public bool creator;
+            public RectTransform root, content;
+            public ScrollRect scroll;
+            public VerticalLayoutGroup layout;
+            public GridLayoutGroup grid;
+            public TextMeshProUGUI emptyText;
+        }
+        readonly HomePageUI[] homePages = new HomePageUI[2];
+        RectTransform pagerViewport;  // clips the pages to the screen
+        RectTransform pager;          // holds both pages, moves left/right
         RectTransform modeIndicator;
         TextMeshProUGUI clientLabel, creatorLabel;
         Image clientIcon, creatorIcon;
@@ -692,7 +697,6 @@ namespace Viewer360
             }
 
             AnimateMenu();
-            if (projectGridGroup.alpha < 1f) projectGridGroup.alpha = Mathf.Min(1f, projectGridGroup.alpha + Time.unscaledDeltaTime * 5f);
 
             if (hintHideTime > 0f && Time.unscaledTime > hintHideTime)
             {
@@ -808,7 +812,7 @@ namespace Viewer360
             }
         }
 
-        // Home screen: the page follows the finger left/right. Client is the left page, Creator the right.
+        // Home screen: two pages side by side (Client left, Creator right) that follow the finger.
         void HandleHomeSwipe()
         {
             bool down = false, held = false, up = false;
@@ -853,7 +857,7 @@ namespace Viewer360
                     if (Mathf.Abs(d.x) > Mathf.Abs(d.y))
                     {
                         swipeHorizontal = true;
-                        homeScroll.vertical = false; // the page moves sideways, the list stays put
+                        foreach (HomePageUI page in homePages) page.scroll.vertical = false; // pages move sideways only
                     }
                     else
                     {
@@ -866,15 +870,12 @@ namespace Viewer360
             if (swipeHorizontal)
             {
                 float scale = canvasRoot.localScale.x > 0f ? canvasRoot.localScale.x : 1f;
-                float offset = d.x / scale;
-                bool allowed = creatorMode ? offset > 0f : offset < 0f; // only toward the other page
-                pageOffset = allowed ? offset : offset * 0.25f;          // rubber band the wrong way
-                homePage.anchoredPosition = new Vector2(pageOffset, 0f);
-
                 float width = PageWidth();
-                float progress = allowed ? Mathf.Clamp01(Mathf.Abs(pageOffset) / width) : 0f;
-                modeAnim = creatorMode ? 1f - progress : progress;
-                ApplyModeVisuals();
+                float x = PageBase(creatorMode) + d.x / scale;
+                // Rubber band past the outer edges.
+                if (x > 0f) x *= 0.25f;
+                if (x < -width) x = -width + (x + width) * 0.25f;
+                SetPagerX(x);
             }
 
             if (up) EndPageDrag(true);
@@ -885,61 +886,62 @@ namespace Viewer360
             bool wasHorizontal = swipeHorizontal;
             swipeActive = false;
             swipeHorizontal = false;
-            homeScroll.vertical = true;
+            foreach (HomePageUI page in homePages) page.scroll.vertical = true;
             if (!wasHorizontal) return;
 
             float width = PageWidth();
+            float moved = pagerX - PageBase(creatorMode); // + = toward Client (left), - = toward Creator
             float elapsed = Mathf.Max(0.01f, Time.unscaledTime - swipeStartTime);
-            bool allowed = creatorMode ? pageOffset > 0f : pageOffset < 0f;
-            bool flick = Mathf.Abs(pageOffset) / elapsed > width * 1.5f; // fast short swipe
-            bool commit = released && allowed && (Mathf.Abs(pageOffset) > width * 0.25f || flick);
+            bool towardOther = creatorMode ? moved > 0f : moved < 0f;
+            bool flick = Mathf.Abs(moved) / elapsed > width * 1.5f; // fast short swipe
+            bool commit = released && towardOther && (Mathf.Abs(moved) > width * 0.25f || flick);
             StartCoroutine(SlidePage(commit ? !creatorMode : creatorMode));
         }
 
         float PageWidth()
         {
-            float w = homePage.rect.width;
+            float w = pagerViewport != null ? pagerViewport.rect.width : 0f;
             return w > 1f ? w : 1080f;
         }
 
-        // Slides the current page out, switches mode, slides the new page in.
+        // Pager x for each page: Client page at 0, Creator page one width to the right.
+        float PageBase(bool creator) { return creator ? -PageWidth() : 0f; }
+
+        void SetPagerX(float x)
+        {
+            pagerX = x;
+            pager.anchoredPosition = new Vector2(x, 0f);
+            modeAnim = Mathf.Clamp01(-x / PageWidth()); // switch indicator follows the pages
+            ApplyModeVisuals();
+        }
+
+        // Places the two pages next to each other (called on resize).
+        void LayoutPages()
+        {
+            float width = PageWidth();
+            for (int i = 0; i < homePages.Length; i++)
+            {
+                RectTransform rt = homePages[i].root;
+                rt.offsetMin = new Vector2(width * i, 0f);
+                rt.offsetMax = new Vector2(width * i, 0f);
+            }
+            if (!swipeHorizontal && !pageAnimating) SetPagerX(PageBase(creatorMode));
+        }
+
         IEnumerator SlidePage(bool toCreator)
         {
             pageAnimating = true;
-            float width = PageWidth();
-            float fromAnim = modeAnim;
-
-            if (toCreator != creatorMode)
-            {
-                // Creator lives on the right: going to it moves the page left.
-                float outX = toCreator ? -width : width;
-                yield return MovePage(pageOffset, outX, fromAnim, toCreator ? 1f : 0f, 0.18f);
-                SetCreatorMode(toCreator);
-                yield return MovePage(-outX, 0f, modeAnim, modeAnim, 0.2f);
-            }
-            else
-            {
-                yield return MovePage(pageOffset, 0f, fromAnim, creatorMode ? 1f : 0f, 0.15f);
-            }
-            pageOffset = 0f;
-            pageAnimating = false;
-        }
-
-        IEnumerator MovePage(float fromX, float toX, float fromMode, float toMode, float duration)
-        {
+            SetCreatorMode(toCreator);
+            float from = pagerX, to = PageBase(toCreator);
+            const float duration = 0.22f;
             for (float t = 0f; t < duration; t += Time.unscaledDeltaTime)
             {
                 float e = 1f - Mathf.Pow(1f - t / duration, 3f); // ease out
-                pageOffset = Mathf.Lerp(fromX, toX, e);
-                homePage.anchoredPosition = new Vector2(pageOffset, 0f);
-                modeAnim = Mathf.Lerp(fromMode, toMode, e);
-                ApplyModeVisuals();
+                SetPagerX(Mathf.Lerp(from, to, e));
                 yield return null;
             }
-            pageOffset = toX;
-            homePage.anchoredPosition = new Vector2(toX, 0f);
-            modeAnim = toMode;
-            ApplyModeVisuals();
+            SetPagerX(to);
+            pageAnimating = false;
         }
 
         // Drag moves the photo with the finger: one screen height = one field of view.
@@ -976,8 +978,6 @@ namespace Viewer360
             creatorMode = creator;
             PlayerPrefs.SetInt(PrefCreatorMode, creator ? 1 : 0);
             PlayerPrefs.Save();
-            newProjectButton.SetActive(creatorMode);
-            RefreshProjectList();
         }
 
         // Tapping the switch: same slide as swiping.
@@ -985,7 +985,6 @@ namespace Viewer360
         {
             if (creator == creatorMode || pageAnimating || swipeHorizontal) return;
             swipeActive = false;
-            pageOffset = 0f;
             StartCoroutine(SlidePage(creator));
         }
 
@@ -1008,33 +1007,44 @@ namespace Viewer360
             CloseProject();
             homeScreen.SetActive(true);
             viewerRoot.SetActive(false);
-            newProjectButton.SetActive(creatorMode);
-            ApplyModeVisuals();
+            LayoutPages(); // place both pages and show the current mode's page
             RefreshProjectList();
         }
 
+        // Fills both pages. Each thumbnail is loaded once and shared by the two cards.
         void RefreshProjectList()
         {
-            for (int i = projectGrid.transform.childCount - 1; i >= 0; i--)
-                Destroy(projectGrid.transform.GetChild(i).gameObject);
+            foreach (HomePageUI page in homePages)
+                for (int i = page.grid.transform.childCount - 1; i >= 0; i--)
+                    Destroy(page.grid.transform.GetChild(i).gameObject);
             foreach (Texture2D t in homeThumbs) if (t != null) Destroy(t);
             homeThumbs.Clear();
 
             List<ProjectData> projects = ProjectStore.LoadAll();
-            homeEmptyText.SetActive(projects.Count == 0);
-            homeEmptyText.GetComponent<TextMeshProUGUI>().text = creatorMode
-                ? "No projects yet.\nTap <b>New project</b> to start, or <b>Import</b> a project file."
-                : "No projects yet.\nTap <b>Import</b> to open a project file you received.";
+            foreach (HomePageUI page in homePages)
+            {
+                page.emptyText.gameObject.SetActive(projects.Count == 0);
+                page.emptyText.text = page.creator
+                    ? "No projects yet.\nTap <b>New project</b> to start, or <b>Import</b> a project file."
+                    : "No projects yet.\nTap <b>Import</b> to open a project file you received.";
+            }
 
-            foreach (ProjectData p in projects) BuildProjectCard(p);
+            foreach (ProjectData p in projects)
+            {
+                string thumbPath = ProjectStore.FileOf(p, p.thumbFile);
+                if (thumbPath == null && p.rooms.Count > 0) thumbPath = ProjectStore.FileOf(p, p.rooms[0].thumbFile);
+                Texture2D tex = thumbPath != null ? LoadTexture(thumbPath, 1024) : null;
+                if (tex != null) homeThumbs.Add(tex);
+                foreach (HomePageUI page in homePages) BuildProjectCard(page, p, tex);
+            }
         }
 
-        void BuildProjectCard(ProjectData p)
+        void BuildProjectCard(HomePageUI page, ProjectData p, Texture2D tex)
         {
             ProjectData captured = p;
-            bool editable = creatorMode && !p.locked;
+            bool editable = page.creator && !p.locked;
 
-            var card = NewRect(p.name, projectGrid.transform);
+            var card = NewRect(p.name, page.grid.transform);
             var bg = card.gameObject.AddComponent<Image>();
             Round(bg, 36f);
             bg.color = CardColor;
@@ -1046,12 +1056,8 @@ namespace Viewer360
             // Thumbnail fills the card (project thumbnail, else the first room's), cropped to square.
             var thumbRt = NewRect("Thumbnail", card);
             Stretch(thumbRt);
-            string thumbPath = ProjectStore.FileOf(p, p.thumbFile);
-            if (thumbPath == null && p.rooms.Count > 0) thumbPath = ProjectStore.FileOf(p, p.rooms[0].thumbFile);
-            Texture2D tex = thumbPath != null ? LoadTexture(thumbPath, 1024) : null;
             if (tex != null)
             {
-                homeThumbs.Add(tex);
                 var raw = thumbRt.gameObject.AddComponent<RawImage>();
                 raw.texture = tex;
                 raw.uvRect = SquareCrop(tex);
@@ -2435,25 +2441,41 @@ namespace Viewer360
 
             var safe = NewSafeArea("Home Safe Area", home);
 
-            // The page slides sideways with the finger; inside it, header + grid scroll vertically.
-            homePage = NewRect("Page", safe);
-            Stretch(homePage);
-            homeContent = MakeScrollList(homePage, Vector2.zero, Vector2.zero, 0f);
-            homeScroll = homeContent.GetComponentInParent<ScrollRect>();
-            homeLayout = homeContent.GetComponent<VerticalLayoutGroup>();
-            homeLayout.padding = new RectOffset(40, 40, 50, HomeBottomPadding);
-            homeLayout.spacing = 28;
-            homeLayout.childAlignment = TextAnchor.UpperCenter;
+            // Two pages side by side inside a clipped strip; each page scrolls vertically.
+            pagerViewport = NewRect("Pages", safe);
+            Stretch(pagerViewport);
+            pagerViewport.gameObject.AddComponent<RectMask2D>();
+            pager = NewRect("Strip", pagerViewport);
+            Stretch(pager);
+            homePages[0] = BuildHomePage(false);
+            homePages[1] = BuildHomePage(true);
 
-            var title = NewText(homeContent, AppTitle, 84, TextAlignmentOptions.Center, true);
+            // Mode switch floats at the bottom (does not slide or scroll).
+            BuildModeSwitch(safe);
+        }
+
+        HomePageUI BuildHomePage(bool creator)
+        {
+            var page = new HomePageUI { creator = creator };
+            page.root = NewRect(creator ? "Creator Page" : "Client Page", pager);
+            Stretch(page.root);
+
+            page.content = MakeScrollList(page.root, Vector2.zero, Vector2.zero, 0f);
+            page.scroll = page.content.GetComponentInParent<ScrollRect>();
+            page.layout = page.content.GetComponent<VerticalLayoutGroup>();
+            page.layout.padding = new RectOffset(40, 40, 50, HomeBottomPadding);
+            page.layout.spacing = 28;
+            page.layout.childAlignment = TextAnchor.UpperCenter;
+
+            var title = NewText(page.content, AppTitle, 84, TextAlignmentOptions.Center, true);
             title.gameObject.AddComponent<LayoutElement>().preferredHeight = 110;
 
-            var sub = NewText(homeContent, "360° room tours", 34, TextAlignmentOptions.Center);
+            var sub = NewText(page.content, creator ? "Creator" : "Client", 34, TextAlignmentOptions.Center);
             sub.color = MutedTextColor;
             sub.gameObject.AddComponent<LayoutElement>().preferredHeight = 44;
 
-            // Buttons row
-            var row = NewRect("Actions", homeContent);
+            // Buttons row: Creator has New project + Import, Client only Import.
+            var row = NewRect("Actions", page.content);
             row.gameObject.AddComponent<LayoutElement>().preferredHeight = 112;
             var hlg = row.gameObject.AddComponent<HorizontalLayoutGroup>();
             hlg.spacing = 20;
@@ -2461,30 +2483,27 @@ namespace Viewer360
             hlg.childControlHeight = true;
             hlg.childForceExpandWidth = false;
             hlg.childForceExpandHeight = true;
-
-            var add = MakePillButton(row, "+  New project", AccentColor, 112f, ShowNewProjectDialog);
-            add.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1.6f;
-            newProjectButton = add.gameObject;
+            if (creator)
+            {
+                var add = MakePillButton(row, "+  New project", AccentColor, 112f, ShowNewProjectDialog);
+                add.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1.6f;
+            }
             var import = MakePillButton(row, "Import", NeutralColor, 112f, OnImportPressed);
             import.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
 
-            var emptyText = NewText(homeContent, "", 36, TextAlignmentOptions.Center);
-            emptyText.color = MutedTextColor;
-            emptyText.gameObject.AddComponent<LayoutElement>().preferredHeight = 260;
-            homeEmptyText = emptyText.gameObject;
+            page.emptyText = NewText(page.content, "", 36, TextAlignmentOptions.Center);
+            page.emptyText.color = MutedTextColor;
+            page.emptyText.gameObject.AddComponent<LayoutElement>().preferredHeight = 260;
 
             // Project grid: square cards, column count set by Relayout().
-            var gridRt = NewRect("Projects", homeContent);
-            projectGrid = gridRt.gameObject.AddComponent<GridLayoutGroup>();
-            projectGrid.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
-            projectGrid.constraintCount = 2;
-            projectGrid.spacing = new Vector2(28, 28);
-            projectGrid.cellSize = new Vector2(480, 480);
-            projectGrid.childAlignment = TextAnchor.UpperLeft;
-            projectGridGroup = gridRt.gameObject.AddComponent<CanvasGroup>();
-
-            // Mode switch floats at the bottom (does not slide or scroll).
-            BuildModeSwitch(safe);
+            var gridRt = NewRect("Projects", page.content);
+            page.grid = gridRt.gameObject.AddComponent<GridLayoutGroup>();
+            page.grid.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
+            page.grid.constraintCount = 2;
+            page.grid.spacing = new Vector2(28, 28);
+            page.grid.cellSize = new Vector2(480, 480);
+            page.grid.childAlignment = TextAnchor.UpperLeft;
+            return page;
         }
 
         const int HomeBottomPadding = 180; // room for the floating mode switch
@@ -2910,10 +2929,14 @@ namespace Viewer360
             float inner = width - side * 2f;
             int cols = Mathf.Clamp(Mathf.FloorToInt((inner + spacing) / (minCard + spacing)), 2, 6);
             float cell = Mathf.Floor((inner - spacing * (cols - 1)) / cols);
-            homeLayout.padding = new RectOffset(Mathf.RoundToInt(side), Mathf.RoundToInt(side), 50, HomeBottomPadding);
-            projectGrid.constraintCount = cols;
-            projectGrid.cellSize = new Vector2(cell, cell);
-            LayoutRebuilder.MarkLayoutForRebuild(homeContent);
+            foreach (HomePageUI page in homePages)
+            {
+                page.layout.padding = new RectOffset(Mathf.RoundToInt(side), Mathf.RoundToInt(side), 50, HomeBottomPadding);
+                page.grid.constraintCount = cols;
+                page.grid.cellSize = new Vector2(cell, cell);
+                LayoutRebuilder.MarkLayoutForRebuild(page.content);
+            }
+            LayoutPages();
 
             // Viewer (menu width is animated in AnimateMenu)
             if (menuOpen && menuExpanded) RefreshRoomList(); // grid columns depend on the width
