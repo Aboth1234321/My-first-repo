@@ -439,6 +439,14 @@ namespace Viewer360
         bool menuExpanded;        // wide grid view of rooms
         float menuWidth = 700f;   // current animated width
         RectTransform expandIcon;
+        ScrollRect roomListScroll;
+        LayoutElement headerLayout;
+        RectTransform headerFull;
+        CanvasGroup headerFullGroup, headerBarGroup, headerFoldGroup;
+        GameObject barExportIcon, barAddIcon;
+        bool headerOpen = true;
+        float headerAnim = 1f;
+        float scrollYAtOpen;
         TextMeshProUGUI menuTitle;
         GameObject menuExportButton;
         GameObject addButton;
@@ -480,6 +488,7 @@ namespace Viewer360
         // ---- generated art ----
         Sprite circleSprite, roundedSprite;
         Sprite doorIcon, stairsIcon, penIcon, dotsIcon, personIcon, creatorModeIcon, menuIcon, chevronIcon;
+        Sprite homeIcon, exportIcon, plusIcon;
         Image reticleImage;
         Texture2D gradientTexture;
         const float RoundedSpriteRadius = 40f; // corner radius in the rounded sprite, in pixels
@@ -1511,37 +1520,13 @@ namespace Viewer360
             float chipsHeight = chipRows * chipH + (chipRows - 1) * gap;
             float height = 130f + 56f + chipsHeight + 36f + 56f + 104f + 36f + 152f;
 
+            // Only stairs lead to another floor: a door keeps the new room on the current floor.
+            string currentFloor = currentRoom != null ? currentRoom.data.floorId : project.floors[0].id;
+            bool isDoor = kind == DoorData.Door;
+            if (isDoor) floorId = currentFloor;
+
             RectTransform box = BeginDialog("Where is " + room.data.name + "?", 900, height);
             float y = -125f;
-
-            AddSectionLabel(box, "Floor", ref y);
-            var chips = NewRect("Floors", box);
-            chips.anchorMin = new Vector2(0, 1);
-            chips.anchorMax = new Vector2(1, 1);
-            chips.offsetMin = new Vector2(40, y - chipsHeight);
-            chips.offsetMax = new Vector2(-40, y);
-            var grid = chips.gameObject.AddComponent<GridLayoutGroup>();
-            grid.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
-            grid.constraintCount = cols;
-            grid.spacing = new Vector2(gap, gap);
-            grid.cellSize = new Vector2(Mathf.Floor((innerWidth - gap * (cols - 1)) / cols), chipH);
-
-            string currentFloor = currentRoom != null ? currentRoom.data.floorId : null;
-            foreach (FloorData f in project.floors)
-            {
-                FloorData captured = f;
-                MakePillButton(chips, f.name, f.id == floorId ? AccentColor : NeutralColor, chipH, () =>
-                    // Same floor suggests a door, another floor suggests stairs.
-                    ShowRoomPlacementDialog(room, captured.id, captured.id == currentFloor ? DoorData.Door : DoorData.Stairs), 30f);
-            }
-            MakePillButton(chips, "+  Add floor", new Color(1, 1, 1, 0.08f), chipH, () =>
-            {
-                var f = new FloorData { id = ProjectStore.NewId(), name = NextFloorName() };
-                project.floors.Add(f);
-                MarkDirty();
-                ShowRoomPlacementDialog(room, f.id, DoorData.Stairs);
-            }, 30f);
-            y -= chipsHeight + 36f;
 
             AddSectionLabel(box, "Connect with", ref y);
             var kinds = NewRect("Kind", box);
@@ -1555,8 +1540,37 @@ namespace Viewer360
             hlg.childControlHeight = true;
             hlg.childForceExpandWidth = true;
             hlg.childForceExpandHeight = true;
-            MakeKindButton(kinds, "Door", doorIcon, kind == DoorData.Door, () => ShowRoomPlacementDialog(room, floorId, DoorData.Door));
-            MakeKindButton(kinds, "Stairs", stairsIcon, kind == DoorData.Stairs, () => ShowRoomPlacementDialog(room, floorId, DoorData.Stairs));
+            MakeKindButton(kinds, "Door", doorIcon, isDoor, () => ShowRoomPlacementDialog(room, currentFloor, DoorData.Door));
+            MakeKindButton(kinds, "Stairs", stairsIcon, !isDoor, () => ShowRoomPlacementDialog(room, floorId, DoorData.Stairs));
+            y -= 104f + 36f;
+
+            AddSectionLabel(box, isDoor ? "Floor (doors stay on this floor)" : "Floor", ref y);
+            var chips = NewRect("Floors", box);
+            chips.anchorMin = new Vector2(0, 1);
+            chips.anchorMax = new Vector2(1, 1);
+            chips.offsetMin = new Vector2(40, y - chipsHeight);
+            chips.offsetMax = new Vector2(-40, y);
+            var grid = chips.gameObject.AddComponent<GridLayoutGroup>();
+            grid.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
+            grid.constraintCount = cols;
+            grid.spacing = new Vector2(gap, gap);
+            grid.cellSize = new Vector2(Mathf.Floor((innerWidth - gap * (cols - 1)) / cols), chipH);
+
+            foreach (FloorData f in project.floors)
+            {
+                FloorData captured = f;
+                var chip = MakePillButton(chips, f.name, f.id == floorId ? AccentColor : NeutralColor, chipH, () =>
+                    ShowRoomPlacementDialog(room, captured.id, kind), 30f);
+                if (isDoor && f.id != currentFloor) SetDisabled(chip);
+            }
+            var addFloor = MakePillButton(chips, "+  Add floor", new Color(1, 1, 1, 0.08f), chipH, () =>
+            {
+                var f = new FloorData { id = ProjectStore.NewId(), name = NextFloorName() };
+                project.floors.Add(f);
+                MarkDirty();
+                ShowRoomPlacementDialog(room, f.id, DoorData.Stairs);
+            }, 30f);
+            if (isDoor) SetDisabled(addFloor);
 
             AddButtonRow(box,
                 new SheetAction("Cancel", NeutralColor, () => { CloseDialog(); DiscardPendingRoom(); }),
@@ -1568,6 +1582,19 @@ namespace Viewer360
                     BeginForwardPlacement(room);
                 }));
             EndDialog();
+        }
+
+        // Gray and unclickable.
+        static void SetDisabled(Button button)
+        {
+            button.interactable = false;
+            var colors = button.colors;
+            colors.disabledColor = Color.white;
+            button.colors = colors;
+            ((Image)button.targetGraphic).color = Hex(0x1E293B, 0.6f);
+            foreach (var t in button.GetComponentsInChildren<TextMeshProUGUI>()) t.alpha = 0.35f;
+            foreach (var i in button.GetComponentsInChildren<Image>())
+                if (i != button.targetGraphic) i.color = new Color(1, 1, 1, 0.35f);
         }
 
         void AddSectionLabel(RectTransform box, string text, ref float y)
@@ -1886,6 +1913,12 @@ namespace Viewer360
 
         void SetMenuOpen(bool open)
         {
+            if (open && !menuOpen)
+            {
+                // Open with the top section unfolded, or folded when the wide grid is showing.
+                SetHeaderOpen(!menuExpanded);
+                headerAnim = headerOpen ? 1f : 0f;
+            }
             menuOpen = open;
             if (open)
             {
@@ -1903,6 +1936,7 @@ namespace Viewer360
 
             if (menuPanel.activeSelf)
             {
+                AnimateHeader();
                 float e = 1f - Mathf.Pow(1f - menuOpenAnim, 3f); // ease out
                 menuPanelRect.localScale = new Vector3(1f, Mathf.Max(0.001f, e), 1f);
                 menuGroup.alpha = e;
@@ -1933,6 +1967,8 @@ namespace Viewer360
             if (project != null) menuTitle.text = project.name;
             menuExportButton.SetActive(CanEdit);
             addButton.SetActive(CanEdit);
+            barExportIcon.SetActive(CanEdit);
+            barAddIcon.SetActive(CanEdit);
             addButton.GetComponent<Button>().interactable = mode == Mode.Viewing;
             RefreshRoomList();
         }
@@ -2010,12 +2046,31 @@ namespace Viewer360
                 var floorRooms = rooms.FindAll(r => r.data.floorId == floor.id);
                 if (floorRooms.Count == 0) continue;
 
-                var header = NewText(roomListContent, floor.name.ToUpperInvariant(), 26, TextAlignmentOptions.BottomLeft, true);
+                // Floor heading, with a pen to rename the floor (creator only).
+                FloorData capturedFloor = floor;
+                var headerRow = NewRect("Floor " + floor.name, roomListContent);
+                headerRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 64;
+                var header = NewText(headerRow, floor.name.ToUpperInvariant(), 26, TextAlignmentOptions.MidlineLeft, true);
                 header.color = MutedTextColor;
                 header.characterSpacing = 4f;
                 header.raycastTarget = false;
-                header.margin = new Vector4(8, 0, 0, 0);
-                header.gameObject.AddComponent<LayoutElement>().preferredHeight = 52;
+                header.textWrappingMode = TextWrappingModes.NoWrap;
+                Stretch(header.rectTransform);
+                header.rectTransform.offsetMin = new Vector2(8, 0);
+                header.rectTransform.offsetMax = new Vector2(CanEdit ? -70 : 0, 0);
+                if (CanEdit)
+                {
+                    var rename = MakeIconButton(headerRow, penIcon, 56f, () =>
+                        ShowTextDialog("Floor name", capturedFloor.name, "Type a name", newName =>
+                        {
+                            capturedFloor.name = newName;
+                            MarkDirty();
+                            RefreshRoomList();
+                        }));
+                    var rrt = (RectTransform)rename.transform;
+                    rrt.anchorMin = rrt.anchorMax = rrt.pivot = new Vector2(1, 0.5f);
+                    rrt.anchoredPosition = Vector2.zero;
+                }
 
                 if (menuExpanded) BuildRoomGrid(floorRooms);
                 else foreach (Room room in floorRooms) BuildRoomRow(room);
@@ -2542,31 +2597,13 @@ namespace Viewer360
             menuTitle.textWrappingMode = TextWrappingModes.NoWrap;
             menuTitle.gameObject.AddComponent<LayoutElement>().preferredHeight = 70;
 
-            // Small Home / Export buttons, centered.
-            var navRow = NewRect("Nav", menuPanelRect);
-            navRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 72;
-            var navHlg = navRow.gameObject.AddComponent<HorizontalLayoutGroup>();
-            navHlg.spacing = 16;
-            navHlg.childAlignment = TextAnchor.MiddleCenter;
-            navHlg.childControlWidth = true;
-            navHlg.childControlHeight = true;
-            navHlg.childForceExpandWidth = false;
-            navHlg.childForceExpandHeight = true;
-            var homeNav = MakePillButton(navRow, "Home", NeutralColor, 72f, () => { SetMenuOpen(false); RequestGoHome(); }, 28f);
-            homeNav.gameObject.AddComponent<LayoutElement>().preferredWidth = 200;
-            var exportNav = MakePillButton(navRow, "Export", NeutralColor, 72f, OnViewerExportPressed, 28f);
-            exportNav.gameObject.AddComponent<LayoutElement>().preferredWidth = 200;
-            menuExportButton = exportNav.gameObject;
-
-            var add = MakePillButton(menuPanelRect, "+  Add room", AccentColor, 104f, OnAddRoomPressed);
-            add.gameObject.AddComponent<LayoutElement>().preferredHeight = 104;
-            addButton = add.gameObject;
-
-            BuildSensitivity(menuPanelRect);
+            BuildMenuHeader(menuPanelRect);
 
             var listHolder = NewRect("Rooms", menuPanelRect);
             listHolder.gameObject.AddComponent<LayoutElement>().flexibleHeight = 1f;
             roomListContent = MakeScrollList(listHolder, Vector2.zero, Vector2.zero, 14);
+            roomListScroll = roomListContent.GetComponentInParent<ScrollRect>();
+            roomListScroll.onValueChanged.AddListener(_ => OnRoomListScrolled());
 
             // Round expand button on the middle of the left edge: widens the menu into a grid.
             var expand = MakeIconButton(menuPanelRect, chevronIcon, 84f, () =>
@@ -2575,6 +2612,7 @@ namespace Viewer360
                 expandIcon.localEulerAngles = new Vector3(0, 0, menuExpanded ? 180f : 0f);
                 RefreshRoomList();
             });
+            expand.onClick.AddListener(() => { if (menuExpanded) SetHeaderOpen(false); }); // wide grid starts folded
             expand.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
             expand.GetComponent<Image>().color = NeutralColor;
             var exRt = (RectTransform)expand.transform;
@@ -2625,6 +2663,167 @@ namespace Viewer360
             bHlg.childForceExpandHeight = true;
             cancelButton = MakePillButton(buttons, "Cancel", NeutralColor, 108f, OnCancelPlacementPressed).gameObject;
             placeButtonText = MakePillButton(buttons, "Place door", AccentColor, 108f, OnPlaceDoorPressed).GetComponentInChildren<TextMeshProUGUI>();
+        }
+
+        // Top section of the rooms menu: Home / Export tiles, Add room, sensitivity.
+        // It folds ("squashes") into a thin pill bar with small icons; tap the bar to unfold,
+        // tap the ^ button on its bottom edge to fold it again.
+        void BuildMenuHeader(RectTransform panel)
+        {
+            var header = NewRect("Header", panel);
+            headerLayout = header.gameObject.AddComponent<LayoutElement>();
+            headerLayout.preferredHeight = HeaderOpenHeight();
+
+            // Full content, pivot at the top so it squashes upward.
+            headerFull = NewRect("Full", header);
+            headerFull.anchorMin = new Vector2(0, 1);
+            headerFull.anchorMax = new Vector2(1, 1);
+            headerFull.pivot = new Vector2(0.5f, 1);
+            headerFull.sizeDelta = new Vector2(0, 400);
+            headerFullGroup = headerFull.gameObject.AddComponent<CanvasGroup>();
+            var vlg = headerFull.gameObject.AddComponent<VerticalLayoutGroup>();
+            vlg.spacing = 18;
+            vlg.childControlWidth = true;
+            vlg.childControlHeight = true;
+            vlg.childForceExpandWidth = true;
+            vlg.childForceExpandHeight = false;
+
+            var navRow = NewRect("Nav", headerFull);
+            navRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 130;
+            var navHlg = navRow.gameObject.AddComponent<HorizontalLayoutGroup>();
+            navHlg.spacing = 18;
+            navHlg.childAlignment = TextAnchor.MiddleCenter;
+            navHlg.childControlWidth = true;
+            navHlg.childControlHeight = true;
+            navHlg.childForceExpandWidth = false;
+            navHlg.childForceExpandHeight = true;
+            MakeTileButton(navRow, homeIcon, "Home", () => { SetMenuOpen(false); RequestGoHome(); });
+            menuExportButton = MakeTileButton(navRow, exportIcon, "Export", OnViewerExportPressed).gameObject;
+
+            var add = MakePillButton(headerFull, "+  Add room", AccentColor, 104f, OnAddRoomPressed);
+            add.gameObject.AddComponent<LayoutElement>().preferredHeight = 104;
+            addButton = add.gameObject;
+
+            BuildSensitivity(headerFull);
+
+            // Folded bar
+            var bar = NewRect("Bar", header);
+            bar.anchorMin = new Vector2(0, 1);
+            bar.anchorMax = new Vector2(1, 1);
+            bar.pivot = new Vector2(0.5f, 1);
+            bar.sizeDelta = new Vector2(0, HeaderBarHeight);
+            var barImg = bar.gameObject.AddComponent<Image>();
+            Pill(barImg, HeaderBarHeight);
+            barImg.color = CardColor;
+            var barBtn = bar.gameObject.AddComponent<Button>();
+            barBtn.targetGraphic = barImg;
+            barBtn.onClick.AddListener(() => SetHeaderOpen(true));
+            headerBarGroup = bar.gameObject.AddComponent<CanvasGroup>();
+            var barHlg = bar.gameObject.AddComponent<HorizontalLayoutGroup>();
+            barHlg.childAlignment = TextAnchor.MiddleCenter;
+            barHlg.spacing = 40;
+            barHlg.childControlWidth = false;
+            barHlg.childControlHeight = false;
+            barHlg.childForceExpandWidth = false;
+            barHlg.childForceExpandHeight = false;
+            MakeBarIcon(bar, homeIcon);
+            barExportIcon = MakeBarIcon(bar, exportIcon);
+            barAddIcon = MakeBarIcon(bar, plusIcon);
+
+            // ^ button on the bottom edge of the open section
+            var fold = MakeIconButton(header, chevronIcon, 64f, () => SetHeaderOpen(false));
+            fold.GetComponent<Image>().color = NeutralColor;
+            var foldRt = (RectTransform)fold.transform;
+            foldRt.anchorMin = foldRt.anchorMax = new Vector2(0.5f, 0f);
+            foldRt.pivot = new Vector2(0.5f, 0.5f);
+            foldRt.anchoredPosition = new Vector2(0, 4);
+            foldRt.Find("Icon").localEulerAngles = new Vector3(0, 0, -90f); // < turned to point up
+            headerFoldGroup = fold.gameObject.AddComponent<CanvasGroup>();
+        }
+
+        const float HeaderBarHeight = 64f;
+
+        // Open height: tiles 130 + add 104 + sensitivity 110 + gaps, plus room for the ^ button.
+        float HeaderOpenHeight()
+        {
+            float h = 130f + 18f + 110f + 40f;
+            if (CanEdit) h += 104f + 18f;
+            return h;
+        }
+
+        GameObject MakeBarIcon(Transform bar, Sprite icon)
+        {
+            var img = NewRect("Icon", bar).gameObject.AddComponent<Image>();
+            img.sprite = icon;
+            img.preserveAspect = true;
+            img.color = MutedTextColor;
+            img.raycastTarget = false;
+            img.rectTransform.sizeDelta = new Vector2(36, 36);
+            return img.gameObject;
+        }
+
+        // Rounded tile with an icon and a label under it.
+        Button MakeTileButton(Transform parent, Sprite icon, string label, UnityAction onClick)
+        {
+            var rt = NewRect("Tile " + label, parent);
+            rt.gameObject.AddComponent<LayoutElement>().preferredWidth = 190;
+            var img = rt.gameObject.AddComponent<Image>();
+            Round(img, 28f);
+            img.color = NeutralColor;
+            var btn = rt.gameObject.AddComponent<Button>();
+            btn.targetGraphic = img;
+            btn.onClick.AddListener(onClick);
+
+            var iconRt = NewRect("Icon", rt);
+            iconRt.anchorMin = iconRt.anchorMax = new Vector2(0.5f, 1f);
+            iconRt.pivot = new Vector2(0.5f, 1f);
+            iconRt.sizeDelta = new Vector2(52, 52);
+            iconRt.anchoredPosition = new Vector2(0, -20);
+            var iconImg = iconRt.gameObject.AddComponent<Image>();
+            iconImg.sprite = icon;
+            iconImg.preserveAspect = true;
+            iconImg.raycastTarget = false;
+
+            var text = NewText(rt, label, 26, TextAlignmentOptions.Center, true);
+            text.raycastTarget = false;
+            text.textWrappingMode = TextWrappingModes.NoWrap;
+            var trt = text.rectTransform;
+            trt.anchorMin = new Vector2(0, 0);
+            trt.anchorMax = new Vector2(1, 0);
+            trt.pivot = new Vector2(0.5f, 0);
+            trt.sizeDelta = new Vector2(0, 44);
+            trt.anchoredPosition = new Vector2(0, 14);
+            return btn;
+        }
+
+        void SetHeaderOpen(bool open)
+        {
+            headerOpen = open;
+            scrollYAtOpen = roomListContent != null ? roomListContent.anchoredPosition.y : 0f;
+        }
+
+        // Scrolling down the room list folds the top section.
+        void OnRoomListScrolled()
+        {
+            if (!headerOpen || roomListContent == null) return;
+            if (roomListContent.anchoredPosition.y - scrollYAtOpen > 60f) SetHeaderOpen(false);
+        }
+
+        void AnimateHeader()
+        {
+            float target = headerOpen ? 1f : 0f;
+            if (!Mathf.Approximately(headerAnim, target))
+                headerAnim = Mathf.MoveTowards(headerAnim, target, Time.unscaledDeltaTime / 0.2f);
+            float e = headerAnim * headerAnim * (3f - 2f * headerAnim); // smooth
+
+            headerLayout.preferredHeight = Mathf.Lerp(HeaderBarHeight, HeaderOpenHeight(), e);
+            headerFull.localScale = new Vector3(1f, Mathf.Max(0.001f, e), 1f);
+            headerFullGroup.alpha = e;
+            headerFullGroup.blocksRaycasts = headerFullGroup.interactable = e > 0.95f;
+            headerBarGroup.alpha = 1f - e;
+            headerBarGroup.blocksRaycasts = headerBarGroup.interactable = e < 0.05f;
+            headerFoldGroup.alpha = e;
+            headerFoldGroup.blocksRaycasts = headerFoldGroup.interactable = e > 0.95f;
         }
 
         void BuildSensitivity(RectTransform parent)
@@ -2888,6 +3087,11 @@ namespace Viewer360
 
             doorIcon = MakeSprite(Rasterize(256, SdDoor, true), 0f);
             stairsIcon = MakeSprite(Rasterize(256, SdStairs, true), 0f);
+            homeIcon = MakeSprite(Rasterize(128, SdHome, false), 0f);
+            exportIcon = MakeSprite(Rasterize(128, SdExport, false), 0f);
+            plusIcon = MakeSprite(Rasterize(128, p =>
+                Mathf.Min(SdSegment(p, new Vector2(0.5f, 0.2f), new Vector2(0.5f, 0.8f), 0.06f),
+                          SdSegment(p, new Vector2(0.2f, 0.5f), new Vector2(0.8f, 0.5f), 0.06f)), false), 0f);
             chevronIcon = MakeSprite(Rasterize(128, p =>
                 Mathf.Min(SdSegment(p, new Vector2(0.60f, 0.24f), new Vector2(0.36f, 0.5f), 0.055f),
                           SdSegment(p, new Vector2(0.36f, 0.5f), new Vector2(0.60f, 0.76f), 0.055f)), false), 0f);
@@ -2931,6 +3135,28 @@ namespace Viewer360
             float knob = SdCircle(p, new Vector2(0.53f, 0.49f), 0.028f);
             leaf = Mathf.Max(leaf, -knob);
             return Mathf.Min(frame, leaf);
+        }
+
+        // House: roof + body with a door cut out.
+        static float SdHome(Vector2 p)
+        {
+            float roof = SdPolygon(p, new[] { new Vector2(0.08f, 0.50f), new Vector2(0.50f, 0.90f), new Vector2(0.92f, 0.50f) }) - 0.02f;
+            float body = SdBox(p, new Vector2(0.5f, 0.32f), new Vector2(0.29f, 0.22f), 0.04f);
+            float door = SdBox(p, new Vector2(0.5f, 0.19f), new Vector2(0.08f, 0.13f), 0.02f);
+            return Mathf.Max(Mathf.Min(roof, body), -door);
+        }
+
+        // Export / share: arrow up out of an open tray.
+        static float SdExport(Vector2 p)
+        {
+            const float w = 0.05f;
+            float tray = Mathf.Min(SdSegment(p, new Vector2(0.20f, 0.52f), new Vector2(0.20f, 0.14f), w),
+                         Mathf.Min(SdSegment(p, new Vector2(0.20f, 0.14f), new Vector2(0.80f, 0.14f), w),
+                                   SdSegment(p, new Vector2(0.80f, 0.14f), new Vector2(0.80f, 0.52f), w)));
+            float shaft = SdSegment(p, new Vector2(0.5f, 0.36f), new Vector2(0.5f, 0.86f), w);
+            float head = Mathf.Min(SdSegment(p, new Vector2(0.31f, 0.68f), new Vector2(0.5f, 0.87f), w),
+                                   SdSegment(p, new Vector2(0.5f, 0.87f), new Vector2(0.69f, 0.68f), w));
+            return Mathf.Min(tray, Mathf.Min(shaft, head));
         }
 
         // Staircase rising to the right, with a handrail.
