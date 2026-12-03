@@ -32,6 +32,11 @@ namespace Viewer360
         public string targetRoomId;
         public string kind = Door;    // "door" or "stairs"
         public float x, y, z; // direction from the sphere center
+        public bool unplaced;         // made in Layout: no spot in the 360 photo yet (x, y, z unused)
+
+        // Layout: a stairs door to another floor shows as its own circle; this is where it sits.
+        public bool laidOut;
+        public float bx, by;
 
         public bool IsStairs { get { return kind == Stairs; } }
 
@@ -51,6 +56,12 @@ namespace Viewer360
         public string imageFile;
         public string thumbFile;
         public List<DoorData> doors = new List<DoorData>();
+
+        // Layout (bubble diagram). Defaults mean "not set yet", so older files still load.
+        public bool laidOut;          // false: the app picks a spot
+        public float bx, by;          // circle center
+        public float size;            // 0 = medium (1)
+        public string color;          // hex like "3B82F6"; empty = blue
     }
 
     [Serializable]
@@ -386,7 +397,10 @@ namespace Viewer360
         Room currentRoom;
         Room pendingRoom;                    // room waiting for its forward door (new, or an existing one)
         bool pendingIsExisting;              // true when linking to a room that is already in the project
-        Room returnTargetRoom;               // room the return door should lead to
+        Room returnTargetRoom;               // room the door being placed leads to
+        DoorData placingDoor;                // the unplaced door being placed now
+        readonly HashSet<DoorData> skippedDoors = new HashSet<DoorData>(); // "Later" during this visit
+        TextMeshProUGUI cancelButtonText;
         string pendingKind = DoorData.Door;  // door or stairs for the connector being placed
         Mode mode = Mode.Viewing;
         bool transitioning;
@@ -1387,7 +1401,8 @@ namespace Viewer360
             RefreshMenu();
             RefreshUI();
 
-            if (rooms.Count > 0) StartCoroutine(EnterRoom(rooms[0], null, null));
+            Room first = FirstRoomWithPhoto();
+            if (first != null) StartCoroutine(EnterRoom(first, null, null));
         }
 
         // Does not save: the caller decides (see RequestGoHome).
@@ -1398,6 +1413,8 @@ namespace Viewer360
             pendingRoom = null;
             pendingIsExisting = false;
             returnTargetRoom = null;
+            placingDoor = null;
+            skippedDoors.Clear();
             mode = Mode.Viewing;
 
             ClearMarkers();
@@ -1819,15 +1836,96 @@ namespace Viewer360
             rooms.Add(room);
             project.rooms.Add(room.data);
 
-            // No project thumbnail yet: use the first room's photo.
-            if (string.IsNullOrEmpty(project.thumbFile))
+            EnsureProjectThumbnail(room.data);
+            MarkDirty();
+        }
+
+        // No project thumbnail yet: use this room's photo.
+        void EnsureProjectThumbnail(RoomData data)
+        {
+            if (!string.IsNullOrEmpty(project.thumbFile) || string.IsNullOrEmpty(data.imageFile)) return;
+            string imgPath = ProjectStore.FileOf(project, data.imageFile);
+            string thumbPath = ProjectStore.FileOf(project, "thumb.jpg");
+            bool existed = File.Exists(thumbPath);
+            if (WriteProjectThumbnail(project, imgPath) != null && !existed) sessionFiles.Add(thumbPath);
+        }
+
+        // Rooms made in Layout start without a photo.
+        Room CreateEmptyRoom(string floorId)
+        {
+            var data = new RoomData { id = ProjectStore.NewId(), name = NextRoomName(), floorId = floorId };
+            var room = new Room { data = data };
+            rooms.Add(room);
+            project.rooms.Add(data);
+            MarkDirty();
+            return room;
+        }
+
+        string NextRoomName()
+        {
+            for (int n = rooms.Count + 1; ; n++)
             {
-                string imgPath = ProjectStore.FileOf(project, room.data.imageFile);
-                string thumbPath = ProjectStore.FileOf(project, "thumb.jpg");
-                bool existed = File.Exists(thumbPath);
-                if (WriteProjectThumbnail(project, imgPath) != null && !existed) sessionFiles.Add(thumbPath);
+                string name = "Room " + n;
+                if (!rooms.Exists(r => r.data.name == name)) return name;
+            }
+        }
+
+        bool Connected(Room a, Room b)
+        {
+            return a.data.doors.Exists(d => d.targetRoomId == b.data.id) || b.data.doors.Exists(d => d.targetRoomId == a.data.id);
+        }
+
+        // Layout line: a real door both ways, placed in the 360 photo later.
+        // Rooms on different floors are joined by stairs.
+        void ConnectRooms(Room a, Room b)
+        {
+            if (a == b) return;
+            string kind = a.data.floorId == b.data.floorId ? DoorData.Door : DoorData.Stairs;
+            if (!a.data.doors.Exists(d => d.targetRoomId == b.data.id))
+                a.data.doors.Add(new DoorData { targetRoomId = b.data.id, kind = kind, unplaced = true });
+            if (!b.data.doors.Exists(d => d.targetRoomId == a.data.id))
+                b.data.doors.Add(new DoorData { targetRoomId = a.data.id, kind = kind, unplaced = true });
+            MarkDirty();
+        }
+
+        // Removing a line removes the doors both ways.
+        void DisconnectRooms(Room a, Room b)
+        {
+            a.data.doors.RemoveAll(d => d.targetRoomId == b.data.id);
+            b.data.doors.RemoveAll(d => d.targetRoomId == a.data.id);
+            MarkDirty();
+            RebuildMarkers();
+        }
+
+        // Removes the room and every door leading to it. Files saved before stay on disk until the
+        // next save + open (CleanUnreferenced), so Discard can still bring the room back.
+        void DeleteRoom(Room room)
+        {
+            foreach (Room r in rooms) r.data.doors.RemoveAll(d => d.targetRoomId == room.data.id);
+            rooms.Remove(room);
+            project.rooms.Remove(room.data);
+            foreach (string f in new[] { room.data.imageFile, room.data.thumbFile })
+            {
+                string path = ProjectStore.FileOf(project, f);
+                if (path != null && sessionFiles.Contains(path))
+                {
+                    try { if (File.Exists(path)) File.Delete(path); } catch { /* ignore */ }
+                    sessionFiles.Remove(path);
+                }
+            }
+            if (room.thumbnail != null) Destroy(room.thumbnail);
+            room.thumbnail = null;
+            if (currentRoom == room)
+            {
+                currentRoom = null;
+                if (currentTexture != null) { Destroy(currentTexture); currentTexture = null; }
+                sphereMaterial.mainTexture = null;
+                sphereRenderer.enabled = false;
             }
             MarkDirty();
+            RebuildMarkers();
+            RefreshMenu();
+            RefreshUI();
         }
 
         void OnPlaceDoorPressed()
@@ -1851,20 +1949,30 @@ namespace Viewer360
                 string thing = pendingKind == DoorData.Stairs ? "stairs" : "door";
                 ShowHint("Tap the " + thing + " to go to <b>" + newRoom.data.name + "</b>.", -1f);
             }
-            else if (mode == Mode.PlacingReturnDoor && returnTargetRoom != null)
+            else if (mode == Mode.PlacingReturnDoor && placingDoor != null)
             {
-                currentRoom.data.doors.Add(new DoorData { targetRoomId = returnTargetRoom.data.id, kind = pendingKind, Direction = dir });
+                placingDoor.Direction = dir;
+                placingDoor.unplaced = false;
+                placingDoor = null;
                 returnTargetRoom = null;
-                mode = Mode.Viewing;
                 MarkDirty();
                 RebuildMarkers();
-                RefreshUI();
-                ShowHint((pendingKind == DoorData.Stairs ? "Stairs" : "Door") + " placed. Drag to look around.", 3f);
+                if (!StartNextDoorPlacement())
+                    ShowHint((pendingKind == DoorData.Stairs ? "Stairs" : "Door") + " placed. Drag to look around.", 3f);
             }
         }
 
         void OnCancelPlacementPressed()
         {
+            if (mode == Mode.PlacingReturnDoor)
+            {
+                // Later: keep the door unplaced and ask again on the next visit.
+                if (placingDoor != null) skippedDoors.Add(placingDoor);
+                placingDoor = null;
+                returnTargetRoom = null;
+                StartNextDoorPlacement();
+                return;
+            }
             if (mode != Mode.PlacingForwardDoor) return;
             if (!pendingIsExisting) DeleteRoomFiles(pendingRoom);
             pendingRoom = null;
@@ -1873,18 +1981,57 @@ namespace Viewer360
             RefreshUI();
         }
 
+        static bool HasPhoto(Room r) { return r != null && !string.IsNullOrEmpty(r.data.imageFile); }
+
+        Room FirstRoomWithPhoto()
+        {
+            return rooms.Find(r => HasPhoto(r));
+        }
+
         void GoThroughDoor(DoorData door)
         {
             if (mode != Mode.Viewing || transitioning) return;
             Room target = FindRoom(door.targetRoomId);
-            if (target != null) StartCoroutine(EnterRoom(target, currentRoom, door));
+            if (target == null) return;
+            if (!HasPhoto(target)) { ShowHint("<b>" + target.data.name + "</b> has no 360° photo yet.", 3f); return; }
+            StartCoroutine(EnterRoom(target, currentRoom, door));
         }
 
         void JumpToRoom(Room room)
         {
             SetMenuOpen(false);
             if (room == currentRoom || transitioning || mode != Mode.Viewing) return;
+            if (!HasPhoto(room)) { ShowHint("<b>" + room.data.name + "</b> has no 360° photo yet.", 3f); return; }
             StartCoroutine(EnterRoom(room, null, null));
+        }
+
+        // Asks the creator to place the next door in this room that has no spot yet.
+        // Returns false (and goes back to viewing) when there is none left.
+        bool StartNextDoorPlacement()
+        {
+            if (CanEdit && currentRoom != null)
+            {
+                foreach (DoorData d in currentRoom.data.doors)
+                {
+                    if (!d.unplaced || skippedDoors.Contains(d)) continue;
+                    Room target = FindRoom(d.targetRoomId);
+                    if (target == null) continue;
+                    placingDoor = d;
+                    returnTargetRoom = target;
+                    pendingKind = d.IsStairs ? DoorData.Stairs : DoorData.Door;
+                    string thing = d.IsStairs ? "stairs" : "door";
+                    mode = Mode.PlacingReturnDoor;
+                    SetPlacementVisuals(pendingKind, "Place the " + thing + " to <b>" + target.data.name +
+                        "</b>: drag until the " + thing + " icon sits on it, then tap Place " + thing + ".");
+                    RefreshUI();
+                    return true;
+                }
+            }
+            placingDoor = null;
+            returnTargetRoom = null;
+            mode = Mode.Viewing;
+            RefreshUI();
+            return false;
         }
 
         // cameThrough: the door/stairs used to get here (null when jumping from the menu).
@@ -1920,16 +2067,15 @@ namespace Viewer360
 
             // Came through a door and the new room has no way back yet: place the return door now.
             // View-only users never enter edit mode.
+            skippedDoors.Clear();
             if (CanEdit && cameFrom != null && currentRoom == room && !room.data.doors.Exists(d => d.targetRoomId == cameFrom.data.id))
             {
                 // The way back is the same kind: door -> door, stairs -> stairs.
-                returnTargetRoom = cameFrom;
-                pendingKind = cameThrough != null && cameThrough.IsStairs ? DoorData.Stairs : DoorData.Door;
-                string thing = pendingKind == DoorData.Stairs ? "stairs" : "door";
-                mode = Mode.PlacingReturnDoor;
-                SetPlacementVisuals(pendingKind, "Now place the " + thing + " back to <b>" + cameFrom.data.name +
-                    "</b>: drag until the " + thing + " icon sits on it, then tap Place " + thing + ".");
+                string kind = cameThrough != null && cameThrough.IsStairs ? DoorData.Stairs : DoorData.Door;
+                room.data.doors.Add(new DoorData { targetRoomId = cameFrom.data.id, kind = kind, unplaced = true });
+                MarkDirty();
             }
+            if (currentRoom == room) StartNextDoorPlacement(); // doors drawn in Layout, or the way back
 
             RebuildMarkers();
             RefreshMenu();
@@ -1968,39 +2114,47 @@ namespace Viewer360
         // Copies the picked image into the project folder and makes a small thumbnail.
         Room CreateRoomFromFile(string pickedPath)
         {
-            string imagePath = null;
+            var data = new RoomData { id = ProjectStore.NewId(), name = NextRoomName() };
+            var room = new Room { data = data };
+            return ImportPhotoInto(room, pickedPath) ? room : null;
+        }
+
+        // Copies a picked 360 photo into the project for this room and makes its thumbnail.
+        // New file names each time, so Discard can bring the old photo back.
+        bool ImportPhotoInto(Room room, string pickedPath)
+        {
+            string imagePath = null, thumbPath = null;
             try
             {
-                string id = ProjectStore.NewId();
+                string stem = room.data.id + "_" + ProjectStore.NewId().Substring(0, 6);
                 string ext = Path.GetExtension(pickedPath);
                 if (string.IsNullOrEmpty(ext)) ext = ".jpg";
-                var data = new RoomData
-                {
-                    id = id,
-                    name = "Room " + (rooms.Count + 1),
-                    imageFile = id + ext.ToLowerInvariant(),
-                    thumbFile = id + "_thumb.jpg",
-                };
+                string imageFile = stem + ext.ToLowerInvariant();
+                string thumbFile = stem + "_thumb.jpg";
 
-                imagePath = ProjectStore.FileOf(project, data.imageFile);
+                imagePath = ProjectStore.FileOf(project, imageFile);
                 File.Copy(pickedPath, imagePath, true);
-                sessionFiles.Add(imagePath);
-
                 Texture2D full = LoadTexture(imagePath, 2048);
-                if (full == null) { File.Delete(imagePath); return null; }
-                Texture2D thumb = ResizeCrop(full, 384, 192, false);
+                if (full == null) { File.Delete(imagePath); return false; }
+                Texture2D thumb = ResizeCrop(full, 384, 384, false);
                 Destroy(full);
-                string thumbPath = ProjectStore.FileOf(project, data.thumbFile);
+                thumbPath = ProjectStore.FileOf(project, thumbFile);
                 File.WriteAllBytes(thumbPath, thumb.EncodeToJPG(85));
+                sessionFiles.Add(imagePath);
                 sessionFiles.Add(thumbPath);
 
-                return new Room { data = data, thumbnail = thumb };
+                room.data.imageFile = imageFile;
+                room.data.thumbFile = thumbFile;
+                if (room.thumbnail != null) Destroy(room.thumbnail);
+                room.thumbnail = thumb;
+                return true;
             }
             catch (Exception e)
             {
                 Debug.LogError("[PanoramaViewer] Failed to import image: " + e);
                 try { if (imagePath != null && File.Exists(imagePath)) File.Delete(imagePath); } catch { /* ignore */ }
-                return null;
+                try { if (thumbPath != null && File.Exists(thumbPath)) File.Delete(thumbPath); } catch { /* ignore */ }
+                return false;
             }
         }
 
@@ -2077,7 +2231,8 @@ namespace Viewer360
             if (placing) SetMenuOpen(false);
             reticle.SetActive(placing);
             placementBar.SetActive(placing);
-            cancelButton.SetActive(mode == Mode.PlacingForwardDoor);
+            cancelButton.SetActive(placing);
+            cancelButtonText.text = mode == Mode.PlacingForwardDoor ? "Cancel" : "Later";
 
             bool empty = project != null && rooms.Count == 0 && pendingRoom == null;
             emptyStateText.gameObject.SetActive(empty);
@@ -2170,6 +2325,7 @@ namespace Viewer360
 
             foreach (DoorData door in currentRoom.data.doors)
             {
+                if (door.unplaced) continue; // no spot in the photo yet
                 Room target = FindRoom(door.targetRoomId);
                 if (target == null) continue;
 
@@ -3145,6 +3301,7 @@ namespace Viewer360
             bHlg.childForceExpandWidth = true;
             bHlg.childForceExpandHeight = true;
             cancelButton = MakePillButton(buttons, "Cancel", NeutralColor, 108f, OnCancelPlacementPressed).gameObject;
+            cancelButtonText = cancelButton.GetComponentInChildren<TextMeshProUGUI>();
             placeButtonText = MakePillButton(buttons, "Place door", AccentColor, 108f, OnPlaceDoorPressed).GetComponentInChildren<TextMeshProUGUI>();
         }
 
