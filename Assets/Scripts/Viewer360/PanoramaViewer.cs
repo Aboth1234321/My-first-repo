@@ -384,7 +384,8 @@ namespace Viewer360
         ProjectData project;                 // null = home screen
         readonly List<Room> rooms = new List<Room>();
         Room currentRoom;
-        Room pendingRoom;                    // new room waiting for its forward door
+        Room pendingRoom;                    // room waiting for its forward door (new, or an existing one)
+        bool pendingIsExisting;              // true when linking to a room that is already in the project
         Room returnTargetRoom;               // room the return door should lead to
         string pendingKind = DoorData.Door;  // door or stairs for the connector being placed
         Mode mode = Mode.Viewing;
@@ -484,6 +485,18 @@ namespace Viewer360
         GameObject openDialog;
         RectTransform openDialogBox;
         Texture2D newProjectThumb;
+
+        // ---- thumbnail crop editor (fixed square, the photo moves and zooms under it) ----
+        Texture2D cropTex;
+        RawImage cropImage;
+        RectTransform cropStage, cropSquare;
+        RectTransform[] cropShades;
+        float cropZoom = 1f;
+        Vector2 cropOffset;              // photo center relative to the square center, canvas units
+        float cropPinchDist;
+        Vector2 cropLastPos;
+        bool cropDragging;
+        Action<Texture2D> cropDone;
 
         GameObject hintBox;
         TextMeshProUGUI hintText;
@@ -677,6 +690,8 @@ namespace Viewer360
 
             if (Input.GetKeyDown(KeyCode.Escape)) OnBackPressed(); // Android back button
 
+            if (cropTex != null) HandleCropInput();
+
             bool blocked = openDialog != null || transitioning || busy;
             if (project != null && !blocked) HandleInput();
             else dragging = false;
@@ -709,6 +724,8 @@ namespace Viewer360
         {
             Vector2 size = canvasRoot.rect.size;
             if (size != laidOutSize) Relayout();
+
+            if (cropTex != null) LayoutCrop();
 
             if (openDialogBox != null)
             {
@@ -1379,6 +1396,7 @@ namespace Viewer360
             if (project == null) return;
 
             pendingRoom = null;
+            pendingIsExisting = false;
             returnTargetRoom = null;
             mode = Mode.Viewing;
 
@@ -1482,6 +1500,20 @@ namespace Viewer360
             if (!CanEdit || mode != Mode.Viewing || transitioning || busy) return;
             SetMenuOpen(false);
 
+            // Other rooms exist: ask for a new photo or a link to one of them.
+            if (currentRoom != null && rooms.Count > 1)
+            {
+                ShowActionSheet("Add room",
+                    new SheetAction("New room (pick photo)", AccentColor, AddNewRoom),
+                    new SheetAction("Existing room", NeutralColor, ShowExistingRoomPicker));
+                return;
+            }
+            AddNewRoom();
+        }
+
+        void AddNewRoom()
+        {
+            if (!CanEdit) return;
             PickImage(path =>
             {
                 if (!CanEdit) return;
@@ -1499,6 +1531,7 @@ namespace Viewer360
                 {
                     // Next rooms: ask which floor and door or stairs, then place it in the current room.
                     pendingRoom = room;
+                    pendingIsExisting = false;
                     ShowRoomPlacementDialog(room, currentRoom.data.floorId, DoorData.Door);
                 }
             });
@@ -1507,9 +1540,150 @@ namespace Viewer360
         void DiscardPendingRoom()
         {
             if (pendingRoom == null) return;
-            DeleteRoomFiles(pendingRoom);
+            if (!pendingIsExisting) DeleteRoomFiles(pendingRoom); // never delete a room that is in the project
             pendingRoom = null;
+            pendingIsExisting = false;
             RefreshUI();
+        }
+
+        string FloorName(string floorId)
+        {
+            FloorData f = project.floors.Find(x => x.id == floorId);
+            return f != null ? f.name : "";
+        }
+
+        // Pick a room that is already in the project to connect from the current room.
+        void ShowExistingRoomPicker()
+        {
+            if (!CanEdit || currentRoom == null) return;
+            var others = new List<Room>();
+            foreach (FloorData f in project.floors)
+                foreach (Room r in rooms)
+                    if (r != currentRoom && r.data.floorId == f.id) others.Add(r);
+            if (others.Count == 0) { AddNewRoom(); return; }
+
+            const float rowH = 136f, gap = 16f;
+            float listH = Mathf.Min(others.Count * (rowH + gap) - gap, 4.5f * (rowH + gap));
+            RectTransform box = BeginDialog("Pick a room", 900, 130f + listH + 30f + 152f);
+
+            var viewport = NewRect("Viewport", box);
+            viewport.anchorMin = new Vector2(0, 1);
+            viewport.anchorMax = new Vector2(1, 1);
+            viewport.offsetMin = new Vector2(40, -125f - listH);
+            viewport.offsetMax = new Vector2(-40, -125f);
+            viewport.gameObject.AddComponent<RectMask2D>();
+            viewport.gameObject.AddComponent<Image>().color = new Color(0, 0, 0, 0); // catches drags
+
+            var content = NewRect("Content", viewport);
+            content.anchorMin = new Vector2(0, 1);
+            content.anchorMax = new Vector2(1, 1);
+            content.pivot = new Vector2(0.5f, 1);
+            content.sizeDelta = Vector2.zero;
+            var vlg = content.gameObject.AddComponent<VerticalLayoutGroup>();
+            vlg.spacing = gap;
+            vlg.childControlWidth = true;
+            vlg.childControlHeight = true;
+            vlg.childForceExpandWidth = true;
+            vlg.childForceExpandHeight = false;
+            content.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+            var scroll = viewport.gameObject.AddComponent<ScrollRect>();
+            scroll.viewport = viewport;
+            scroll.content = content;
+            scroll.horizontal = false;
+            scroll.movementType = ScrollRect.MovementType.Clamped;
+            scroll.scrollSensitivity = 40f;
+
+            foreach (Room r in others)
+            {
+                Room captured = r;
+                var row = NewRect(r.data.name, content);
+                row.gameObject.AddComponent<LayoutElement>().preferredHeight = rowH;
+                var bg = row.gameObject.AddComponent<Image>();
+                Round(bg, 28f);
+                bg.color = CardColor;
+                var btn = row.gameObject.AddComponent<Button>();
+                btn.targetGraphic = bg;
+                btn.onClick.AddListener(() =>
+                {
+                    bool sameFloor = captured.data.floorId == currentRoom.data.floorId;
+                    ShowLinkKindDialog(captured, sameFloor ? DoorData.Door : DoorData.Stairs);
+                });
+
+                var frame = NewRect("Thumbnail", row);
+                frame.anchorMin = frame.anchorMax = frame.pivot = new Vector2(0, 0.5f);
+                frame.sizeDelta = new Vector2(104, 104);
+                frame.anchoredPosition = new Vector2(16, 0);
+                var frameImg = frame.gameObject.AddComponent<Image>();
+                Round(frameImg, 18f);
+                frameImg.raycastTarget = false;
+                frame.gameObject.AddComponent<Mask>().showMaskGraphic = false;
+                var thumb = NewRect("Image", frame).gameObject.AddComponent<RawImage>();
+                Stretch(thumb.rectTransform);
+                thumb.texture = r.thumbnail;
+                if (r.thumbnail != null) thumb.uvRect = SquareCrop(r.thumbnail);
+                thumb.raycastTarget = false;
+
+                bool linked = currentRoom.data.doors.Exists(d => d.targetRoomId == captured.data.id);
+                var name = NewText(row, r.data.name, 34, TextAlignmentOptions.BottomLeft, true);
+                name.textWrappingMode = TextWrappingModes.NoWrap;
+                name.raycastTarget = false;
+                var nrt = name.rectTransform;
+                nrt.anchorMin = new Vector2(0, 0.5f);
+                nrt.anchorMax = new Vector2(1, 1);
+                nrt.offsetMin = new Vector2(144, 0);
+                nrt.offsetMax = new Vector2(-20, -16);
+                var sub = NewText(row, FloorName(r.data.floorId) + (linked ? "  ·  already connected" : ""), 26, TextAlignmentOptions.TopLeft);
+                sub.color = MutedTextColor;
+                sub.textWrappingMode = TextWrappingModes.NoWrap;
+                sub.raycastTarget = false;
+                var srt = sub.rectTransform;
+                srt.anchorMin = new Vector2(0, 0);
+                srt.anchorMax = new Vector2(1, 0.5f);
+                srt.offsetMin = new Vector2(144, 16);
+                srt.offsetMax = new Vector2(-20, -6);
+            }
+
+            AddButtonRow(box, new SheetAction("Cancel", NeutralColor, CloseDialog));
+            EndDialog();
+        }
+
+        // Door or stairs to an existing room. Another floor: stairs only.
+        void ShowLinkKindDialog(Room target, string kind)
+        {
+            bool sameFloor = target.data.floorId == currentRoom.data.floorId;
+            if (!sameFloor) kind = DoorData.Stairs;
+            bool isDoor = kind == DoorData.Door;
+
+            RectTransform box = BeginDialog("Connect to " + target.data.name, 900, 130f + 56f + 104f + 36f + 152f + 40f);
+            float y = -125f;
+            AddSectionLabel(box, sameFloor ? "Connect with" : "Connect with (other floor: stairs only)", ref y);
+            var kinds = NewRect("Kind", box);
+            kinds.anchorMin = new Vector2(0, 1);
+            kinds.anchorMax = new Vector2(1, 1);
+            kinds.offsetMin = new Vector2(40, y - 104f);
+            kinds.offsetMax = new Vector2(-40, y);
+            var hlg = kinds.gameObject.AddComponent<HorizontalLayoutGroup>();
+            hlg.spacing = 16f;
+            hlg.childControlWidth = true;
+            hlg.childControlHeight = true;
+            hlg.childForceExpandWidth = true;
+            hlg.childForceExpandHeight = true;
+            MakeKindButton(kinds, "Door", doorIcon, isDoor, () => ShowLinkKindDialog(target, DoorData.Door));
+            MakeKindButton(kinds, "Stairs", stairsIcon, !isDoor, () => ShowLinkKindDialog(target, DoorData.Stairs));
+            if (!sameFloor) SetDisabled(kinds.GetChild(0).GetComponent<Button>());
+
+            AddButtonRow(box,
+                new SheetAction("Back", NeutralColor, ShowExistingRoomPicker),
+                new SheetAction("Continue", AccentColor, () =>
+                {
+                    CloseDialog();
+                    pendingRoom = target;
+                    pendingIsExisting = true;
+                    pendingKind = kind;
+                    BeginForwardPlacement(target);
+                }));
+            EndDialog();
         }
 
         string NextFloorName()
@@ -1673,9 +1847,12 @@ namespace Viewer360
             if (mode == Mode.PlacingForwardDoor && pendingRoom != null)
             {
                 Room newRoom = pendingRoom;
+                bool existing = pendingIsExisting;
                 pendingRoom = null;
+                pendingIsExisting = false;
                 currentRoom.data.doors.Add(new DoorData { targetRoomId = newRoom.data.id, kind = pendingKind, Direction = dir });
-                AddRoom(newRoom);
+                if (existing) MarkDirty();
+                else AddRoom(newRoom);
                 mode = Mode.Viewing;
                 RebuildMarkers();
                 RefreshMenu();
@@ -1698,8 +1875,9 @@ namespace Viewer360
         void OnCancelPlacementPressed()
         {
             if (mode != Mode.PlacingForwardDoor) return;
-            DeleteRoomFiles(pendingRoom);
+            if (!pendingIsExisting) DeleteRoomFiles(pendingRoom);
             pendingRoom = null;
+            pendingIsExisting = false;
             mode = Mode.Viewing;
             RefreshUI();
         }
@@ -2094,6 +2272,290 @@ namespace Viewer360
             });
         }
 
+        void ShowRoomActions(Room room)
+        {
+            if (!CanEdit) return;
+            ShowActionSheet(room.data.name,
+                new SheetAction("Rename", NeutralColor, () => EditRoomName(room)),
+                new SheetAction("Crop thumbnail", NeutralColor, () =>
+                {
+                    Texture2D src = LoadTexture(ProjectStore.FileOf(project, room.data.imageFile), 2048);
+                    if (src == null) { ShowHint("Could not load " + room.data.name + ".", 4f); return; }
+                    ShowCropEditor(src, tex => SetRoomThumbnail(room, tex));
+                }),
+                new SheetAction("Change thumbnail", NeutralColor, () => PickImage(path =>
+                {
+                    if (!CanEdit) return;
+                    Texture2D src = LoadTexture(path, 2048);
+                    if (src == null) { ShowHint("Could not open that image. Try a JPG or PNG.", 4f); return; }
+                    ShowCropEditor(src, tex => SetRoomThumbnail(room, tex));
+                })));
+        }
+
+        // Saves a new square thumbnail under a new file name, so Discard can undo it.
+        void SetRoomThumbnail(Room room, Texture2D tex)
+        {
+            if (project == null || !rooms.Contains(room)) { Destroy(tex); return; }
+            try
+            {
+                string file = room.data.id + "_thumb_" + ProjectStore.NewId().Substring(0, 6) + ".jpg";
+                string path = ProjectStore.FileOf(project, file);
+                File.WriteAllBytes(path, tex.EncodeToJPG(88));
+                sessionFiles.Add(path);
+                room.data.thumbFile = file;
+                if (room.thumbnail != null) Destroy(room.thumbnail);
+                room.thumbnail = tex;
+                MarkDirty();
+                RefreshRoomList();
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+                Destroy(tex);
+                ShowHint("Could not save the thumbnail.", 4f);
+            }
+        }
+
+        // Full-screen editor: a fixed square in the middle, the photo drags and zooms under it.
+        // Takes ownership of src. onDone gets a new 384x384 texture.
+        void ShowCropEditor(Texture2D src, Action<Texture2D> onDone)
+        {
+            CloseDialog();
+            var root = NewRect("CropEditor", dialogLayer);
+            Stretch(root);
+            var bg = root.gameObject.AddComponent<Image>();
+            bg.color = new Color(0, 0, 0, 1f); // blocks everything behind
+            openDialog = root.gameObject;
+
+            cropTex = src;
+            cropDone = onDone;
+            cropZoom = 1f;
+            cropOffset = Vector2.zero;
+            cropDragging = false;
+
+            cropStage = NewRect("Stage", root);
+            Stretch(cropStage);
+            cropStage.offsetMin = new Vector2(0, 220);
+            cropStage.offsetMax = new Vector2(0, -170);
+
+            cropImage = NewRect("Photo", cropStage).gameObject.AddComponent<RawImage>();
+            cropImage.texture = src;
+            cropImage.raycastTarget = false;
+            cropImage.rectTransform.anchorMin = cropImage.rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
+
+            // Dark shades around the square (top, bottom, left, right).
+            cropShades = new RectTransform[4];
+            for (int i = 0; i < 4; i++)
+            {
+                var sh = NewRect("Shade", root);
+                var img = sh.gameObject.AddComponent<Image>();
+                img.color = new Color(0, 0, 0, 0.65f);
+                img.raycastTarget = false;
+                cropShades[i] = sh;
+            }
+
+            // Frame layer matches the stage but sits above the shades.
+            var overlay = NewRect("Frame", root);
+            Stretch(overlay);
+            overlay.offsetMin = cropStage.offsetMin;
+            overlay.offsetMax = cropStage.offsetMax;
+            cropSquare = NewRect("Square", overlay);
+            cropSquare.anchorMin = cropSquare.anchorMax = new Vector2(0.5f, 0.5f);
+            for (int i = 0; i < 4; i++) // white frame
+            {
+                var edge = NewRect("Edge", cropSquare);
+                var img = edge.gameObject.AddComponent<Image>();
+                img.color = Color.white;
+                img.raycastTarget = false;
+                bool vertical = i >= 2;
+                edge.anchorMin = vertical ? new Vector2(i == 2 ? 0 : 1, 0) : new Vector2(0, i == 0 ? 1 : 0);
+                edge.anchorMax = vertical ? new Vector2(i == 2 ? 0 : 1, 1) : new Vector2(1, i == 0 ? 1 : 0);
+                edge.sizeDelta = new Vector2(4, 4);
+            }
+
+            var title = NewText(root, "Crop thumbnail", 44, TextAlignmentOptions.Center, true);
+            var trt = title.rectTransform;
+            trt.anchorMin = new Vector2(0, 1);
+            trt.anchorMax = new Vector2(1, 1);
+            trt.offsetMin = new Vector2(40, -110);
+            trt.offsetMax = new Vector2(-40, -30);
+            title.raycastTarget = false;
+            var help = NewText(root, "Drag to move  ·  pinch to zoom", 30, TextAlignmentOptions.Center);
+            help.color = MutedTextColor;
+            help.raycastTarget = false;
+            var hrt = help.rectTransform;
+            hrt.anchorMin = new Vector2(0, 1);
+            hrt.anchorMax = new Vector2(1, 1);
+            hrt.offsetMin = new Vector2(40, -165);
+            hrt.offsetMax = new Vector2(-40, -110);
+
+            var row = NewRect("Buttons", root);
+            row.anchorMin = row.anchorMax = new Vector2(0.5f, 0);
+            row.pivot = new Vector2(0.5f, 0);
+            row.sizeDelta = new Vector2(820, 112);
+            row.anchoredPosition = new Vector2(0, 60);
+            var hlg = row.gameObject.AddComponent<HorizontalLayoutGroup>();
+            hlg.spacing = 20;
+            hlg.childControlWidth = true;
+            hlg.childControlHeight = true;
+            hlg.childForceExpandWidth = true;
+            hlg.childForceExpandHeight = true;
+            MakePillButton(row, "Cancel", NeutralColor, 112f, CloseDialog);
+            MakePillButton(row, "Save", AccentColor, 112f, () =>
+            {
+                Texture2D result = RenderCrop();
+                Action<Texture2D> done = cropDone;
+                CloseDialog();
+                if (done != null) done(result); else Destroy(result);
+            });
+
+            LayoutCrop();
+        }
+
+        float CropSquareSize()
+        {
+            Rect r = cropStage.rect;
+            return Mathf.Max(100f, Mathf.Min(r.width - 80f, r.height - 40f, 1100f));
+        }
+
+        // Photo scale (canvas units per texture pixel) so the photo always covers the square.
+        float CropScale(float square)
+        {
+            return square / Mathf.Min(cropTex.width, cropTex.height) * cropZoom;
+        }
+
+        void ClampCrop(float square)
+        {
+            cropZoom = Mathf.Clamp(cropZoom, 1f, 8f);
+            float s = CropScale(square);
+            float maxX = Mathf.Max(0f, (cropTex.width * s - square) / 2f);
+            float maxY = Mathf.Max(0f, (cropTex.height * s - square) / 2f);
+            cropOffset.x = Mathf.Clamp(cropOffset.x, -maxX, maxX);
+            cropOffset.y = Mathf.Clamp(cropOffset.y, -maxY, maxY);
+        }
+
+        void LayoutCrop()
+        {
+            if (cropTex == null || cropImage == null) return;
+            float sq = CropSquareSize();
+            ClampCrop(sq);
+            float s = CropScale(sq);
+            cropImage.rectTransform.sizeDelta = new Vector2(cropTex.width * s, cropTex.height * s);
+            cropImage.rectTransform.anchoredPosition = cropOffset;
+            cropSquare.sizeDelta = new Vector2(sq, sq);
+            cropSquare.anchoredPosition = Vector2.zero;
+
+            // Shades in root space: the square's corners relative to the stage center.
+            var root = (RectTransform)cropStage.parent;
+            Vector2 c = (Vector2)root.InverseTransformPoint(cropStage.TransformPoint(cropStage.rect.center));
+            Rect rr = root.rect;
+            float h = sq / 2f, big = 6000f;
+            SetShade(cropShades[0], new Vector2(rr.xMin - big, c.y + h), new Vector2(rr.xMax + big, rr.yMax + big)); // top
+            SetShade(cropShades[1], new Vector2(rr.xMin - big, rr.yMin - big), new Vector2(rr.xMax + big, c.y - h)); // bottom
+            SetShade(cropShades[2], new Vector2(rr.xMin - big, c.y - h), new Vector2(c.x - h, c.y + h));             // left
+            SetShade(cropShades[3], new Vector2(c.x + h, c.y - h), new Vector2(rr.xMax + big, c.y + h));             // right
+        }
+
+        static void SetShade(RectTransform rt, Vector2 min, Vector2 max)
+        {
+            rt.anchorMin = rt.anchorMax = new Vector2(0.5f, 0.5f);
+            rt.pivot = new Vector2(0.5f, 0.5f);
+            rt.sizeDelta = max - min;
+            rt.anchoredPosition = (min + max) / 2f;
+        }
+
+        void HandleCropInput()
+        {
+            if (cropImage == null) return;
+            float unitsPerPixel = canvasRoot.rect.width / Mathf.Max(1, Screen.width);
+
+            if (Input.touchCount >= 2)
+            {
+                Touch a = Input.GetTouch(0), b = Input.GetTouch(1);
+                float dist = Vector2.Distance(a.position, b.position);
+                Vector2 mid = (a.position + b.position) / 2f;
+                if (a.phase == TouchPhase.Began || b.phase == TouchPhase.Began || cropPinchDist <= 0f)
+                {
+                    cropPinchDist = dist;
+                    cropLastPos = mid;
+                    return;
+                }
+                if (dist > 1f) ZoomCrop(dist / cropPinchDist);
+                cropOffset += (mid - cropLastPos) * unitsPerPixel;
+                cropPinchDist = dist;
+                cropLastPos = mid;
+                cropDragging = false;
+                return;
+            }
+            cropPinchDist = 0f;
+
+            if (Input.touchCount == 1)
+            {
+                Touch t = Input.GetTouch(0);
+                if (t.phase == TouchPhase.Began)
+                {
+                    cropDragging = RectTransformUtility.RectangleContainsScreenPoint(cropStage, t.position, null);
+                    cropLastPos = t.position;
+                }
+                else if (cropDragging && (t.phase == TouchPhase.Moved || t.phase == TouchPhase.Stationary))
+                {
+                    cropOffset += (t.position - cropLastPos) * unitsPerPixel;
+                    cropLastPos = t.position;
+                }
+                else if (t.phase == TouchPhase.Ended || t.phase == TouchPhase.Canceled) cropDragging = false;
+                return;
+            }
+            if (Application.isMobilePlatform) { cropDragging = false; return; }
+
+            // Mouse: drag and scroll wheel.
+            Vector2 mp = Input.mousePosition;
+            if (Input.GetMouseButtonDown(0))
+            {
+                cropDragging = RectTransformUtility.RectangleContainsScreenPoint(cropStage, mp, null);
+                cropLastPos = mp;
+            }
+            else if (Input.GetMouseButton(0) && cropDragging)
+            {
+                cropOffset += (mp - cropLastPos) * unitsPerPixel;
+                cropLastPos = mp;
+            }
+            else cropDragging = false;
+            float wheel = Input.mouseScrollDelta.y;
+            if (Mathf.Abs(wheel) > 0.01f) ZoomCrop(Mathf.Pow(1.1f, wheel));
+        }
+
+        // Zooms around the square's center.
+        void ZoomCrop(float factor)
+        {
+            float before = cropZoom;
+            cropZoom = Mathf.Clamp(cropZoom * factor, 1f, 8f);
+            cropOffset *= cropZoom / before;
+        }
+
+        // Renders what is inside the square to a 384x384 texture.
+        Texture2D RenderCrop()
+        {
+            const int size = 384;
+            float sq = CropSquareSize();
+            ClampCrop(sq);
+            float s = CropScale(sq);
+            float w = cropTex.width * s, h = cropTex.height * s;
+            var scale = new Vector2(sq / w, sq / h);
+            var offset = new Vector2((w / 2f - cropOffset.x - sq / 2f) / w, (h / 2f - cropOffset.y - sq / 2f) / h);
+
+            var rt = RenderTexture.GetTemporary(size, size, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+            rt.filterMode = FilterMode.Bilinear;
+            var previous = RenderTexture.active;
+            Graphics.Blit(cropTex, rt, scale, offset);
+            RenderTexture.active = rt;
+            var result = new Texture2D(size, size, TextureFormat.RGBA32, false);
+            result.ReadPixels(new Rect(0, 0, size, size), 0, 0);
+            result.Apply(false);
+            RenderTexture.active = previous;
+            RenderTexture.ReleaseTemporary(rt);
+            return result;
+        }
+
         // Expanded menu: square thumbnails with names under them.
         void BuildRoomGrid(List<Room> floorRooms)
         {
@@ -2148,7 +2610,7 @@ namespace Viewer360
 
                 if (canEdit)
                 {
-                    var edit = MakeIconButton(frame, penIcon, 64f, () => EditRoomName(captured));
+                    var edit = MakeIconButton(frame, penIcon, 64f, () => ShowRoomActions(captured));
                     var ert = (RectTransform)edit.transform;
                     ert.anchorMin = ert.anchorMax = ert.pivot = new Vector2(1, 1);
                     ert.anchoredPosition = new Vector2(-10, -10);
@@ -2173,7 +2635,7 @@ namespace Viewer360
                 // Thumbnail with rounded corners
                 var frame = NewRect("Thumbnail", row);
                 frame.anchorMin = frame.anchorMax = frame.pivot = new Vector2(0, 0.5f);
-                frame.sizeDelta = new Vector2(208, 104);
+                frame.sizeDelta = new Vector2(104, 104);
                 frame.anchoredPosition = new Vector2(16, 0);
                 var frameImg = frame.gameObject.AddComponent<Image>();
                 Round(frameImg, 18f);
@@ -2182,6 +2644,7 @@ namespace Viewer360
                 var thumb = NewRect("Image", frame).gameObject.AddComponent<RawImage>();
                 Stretch(thumb.rectTransform);
                 thumb.texture = room.thumbnail;
+                if (room.thumbnail != null) thumb.uvRect = SquareCrop(room.thumbnail);
                 thumb.raycastTarget = false;
 
                 bool canEdit = CanEdit;
@@ -2191,12 +2654,12 @@ namespace Viewer360
                 var lrt = label.rectTransform;
                 lrt.anchorMin = new Vector2(0, 0);
                 lrt.anchorMax = new Vector2(1, 1);
-                lrt.offsetMin = new Vector2(244, 0);
+                lrt.offsetMin = new Vector2(144, 0);
                 lrt.offsetMax = new Vector2(canEdit ? -110 : -20, 0);
 
                 if (canEdit)
                 {
-                    var edit = MakeIconButton(row, penIcon, 84f, () => EditRoomName(captured));
+                    var edit = MakeIconButton(row, penIcon, 84f, () => ShowRoomActions(captured));
                     var ert = (RectTransform)edit.transform;
                     ert.anchorMin = ert.anchorMax = ert.pivot = new Vector2(1, 0.5f);
                     ert.anchoredPosition = new Vector2(-16, 0);
@@ -2247,6 +2710,11 @@ namespace Viewer360
             if (openDialog != null) Destroy(openDialog);
             openDialog = null;
             openDialogBox = null;
+            if (cropTex != null) Destroy(cropTex);
+            cropTex = null;
+            cropImage = null;
+            cropDone = null;
+            cropDragging = false;
         }
 
         void AddMessage(RectTransform box, string message)
