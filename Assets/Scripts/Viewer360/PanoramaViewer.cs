@@ -2350,6 +2350,8 @@ namespace Viewer360
 
         void ShowHint(string message, float seconds)
         {
+            // In Layout, sit under the floor buttons so they stay visible.
+            ((RectTransform)hintBox.transform).anchoredPosition = new Vector2(0, layoutOpen ? -330f : -180f);
             hintText.text = message;
             hintBox.SetActive(true);
             hintHideTime = seconds > 0f ? Time.unscaledTime + seconds : -1f;
@@ -4660,7 +4662,9 @@ namespace Viewer360
             text.color = MutedTextColor;
             text.raycastTarget = false;
             text.textWrappingMode = TextWrappingModes.NoWrap;
-            text.overflowMode = TextOverflowModes.Overflow;
+            text.enableAutoSizing = true; // narrow phones: long names shrink instead of overlapping
+            text.fontSizeMin = 16;
+            text.fontSizeMax = 22;
             var trt = text.rectTransform;
             trt.anchorMin = new Vector2(0, 0);
             trt.anchorMax = new Vector2(1, 0);
