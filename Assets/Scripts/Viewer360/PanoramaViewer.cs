@@ -520,7 +520,7 @@ namespace Viewer360
         // ---- generated art ----
         Sprite circleSprite, roundedSprite;
         Sprite doorIcon, stairsIcon, penIcon, dotsIcon, personIcon, creatorModeIcon, menuIcon, chevronIcon;
-        Sprite homeIcon, exportIcon, plusIcon;
+        Sprite homeIcon, exportIcon, plusIcon, layoutIcon;
         Image reticleImage;
         Texture2D gradientTexture;
         const float RoundedSpriteRadius = 40f; // corner radius in the rounded sprite, in pixels
@@ -706,7 +706,14 @@ namespace Viewer360
 
             if (cropTex != null) HandleCropInput();
 
-            bool blocked = openDialog != null || transitioning || busy;
+            if (layoutOpen)
+            {
+                if (openDialog == null && !transitioning) HandleLayoutInput();
+                else layoutPressing = false;
+                UpdateLayoutView();
+            }
+
+            bool blocked = openDialog != null || transitioning || busy || layoutOpen;
             if (project != null && !blocked) HandleInput();
             else dragging = false;
             if (project == null && !blocked && !pageAnimating) HandleHomeSwipe();
@@ -772,6 +779,12 @@ namespace Viewer360
                 return;
             }
             if (project == null) return;
+            if (layoutOpen)
+            {
+                if (layoutConnectFrom != null) { layoutConnectFrom = null; RebuildLayout(); }
+                else RequestCloseLayout();
+                return;
+            }
             if (menuOpen) { SetMenuOpen(false); return; }
             if (mode == Mode.PlacingForwardDoor) { OnCancelPlacementPressed(); return; }
             RequestGoHome();
@@ -1416,6 +1429,10 @@ namespace Viewer360
             placingDoor = null;
             skippedDoors.Clear();
             mode = Mode.Viewing;
+            hideLayoutWhenBlack = false;
+            layoutConnectFrom = null;
+            bubbles.Clear();
+            HideLayoutNow();
 
             ClearMarkers();
             foreach (Room r in rooms) if (r.thumbnail != null) Destroy(r.thumbnail);
@@ -2041,6 +2058,7 @@ namespace Viewer360
             dragging = false;
             fade.raycastTarget = true;
             yield return Fade(0f, 1f, 0.25f);
+            if (hideLayoutWhenBlack) { hideLayoutWhenBlack = false; HideLayoutNow(); }
 
             if (project == null) { yield return Fade(1f, 0f, 0.1f); fade.raycastTarget = false; transitioning = false; yield break; }
 
@@ -3022,6 +3040,7 @@ namespace Viewer360
 
             BuildViewerUI();
             BuildHomeUI();
+            BuildLayoutUI();
 
             dialogLayer = NewRect("Dialogs", canvasRoot);
             Stretch(dialogLayer);
@@ -3340,6 +3359,7 @@ namespace Viewer360
             navHlg.childForceExpandHeight = true;
             MakeTileButton(navRow, homeIcon, "Home", () => { SetMenuOpen(false); RequestGoHome(); });
             menuExportButton = MakeTileButton(navRow, exportIcon, "Export", OnViewerExportPressed).gameObject;
+            MakeTileButton(navRow, layoutIcon, "Layout", OpenLayout);
 
             var add = MakePillButton(headerFull, "+  Add room", AccentColor, 104f, OnAddRoomPressed);
             add.gameObject.AddComponent<LayoutElement>().preferredHeight = 104;
@@ -3369,6 +3389,7 @@ namespace Viewer360
             barHlg.childForceExpandHeight = false;
             MakeBarIcon(bar, homeIcon);
             barExportIcon = MakeBarIcon(bar, exportIcon);
+            MakeBarIcon(bar, layoutIcon);
             barAddIcon = MakeBarIcon(bar, plusIcon);
 
             // ^ button on the bottom edge of the open section
@@ -3611,6 +3632,7 @@ namespace Viewer360
             // Viewer (menu width is animated in AnimateMenu)
             if (menuOpen && menuExpanded) RefreshRoomList(); // grid columns depend on the width
             placementBarRect.sizeDelta = new Vector2(Mathf.Min(1000f, width - 60f), placementBarRect.sizeDelta.y);
+            if (layoutOpen) RefreshLayoutChrome();
         }
 
         // Vertical scrolling list. Returns the content rect to add rows to.
@@ -3782,6 +3804,7 @@ namespace Viewer360
             stairsIcon = MakeSprite(Rasterize(256, SdStairs, true), 0f);
             homeIcon = MakeSprite(Rasterize(128, SdHome, false), 0f);
             exportIcon = MakeSprite(Rasterize(128, SdExport, false), 0f);
+            layoutIcon = MakeSprite(Rasterize(128, SdBubbles, false), 0f);
             plusIcon = MakeSprite(Rasterize(128, p =>
                 Mathf.Min(SdSegment(p, new Vector2(0.5f, 0.2f), new Vector2(0.5f, 0.8f), 0.06f),
                           SdSegment(p, new Vector2(0.2f, 0.5f), new Vector2(0.8f, 0.5f), 0.06f)), false), 0f);
@@ -3831,6 +3854,17 @@ namespace Viewer360
         }
 
         // House: roof + body with a door cut out.
+        // Bubble diagram: big circle right, medium left, small on top.
+        // Lines big-medium and medium-small only (no loop back to the big one).
+        static float SdBubbles(Vector2 p)
+        {
+            Vector2 big = new Vector2(0.68f, 0.36f), mid = new Vector2(0.24f, 0.46f), small = new Vector2(0.44f, 0.80f);
+            float d = Mathf.Min(SdCircle(p, big, 0.21f), SdCircle(p, mid, 0.14f));
+            d = Mathf.Min(d, SdCircle(p, small, 0.09f));
+            d = Mathf.Min(d, SdSegment(p, big, mid, 0.035f));
+            return Mathf.Min(d, SdSegment(p, mid, small, 0.035f));
+        }
+
         static float SdHome(Vector2 p)
         {
             float roof = SdPolygon(p, new[] { new Vector2(0.08f, 0.50f), new Vector2(0.50f, 0.90f), new Vector2(0.92f, 0.50f) }) - 0.02f;
@@ -3959,8 +3993,849 @@ namespace Viewer360
                 SpriteMeshType.FullRect, new Vector4(border, border, border, border));
         }
 
+        // =====================================================================
+        // Layout: bubble diagram of the rooms on one floor. Circles = rooms,
+        // lines = doors. Stairs to another floor show as their own circle.
+        // Creator edits; Client only looks and taps a room to view it in 360.
+        // =====================================================================
+
+        const float BubbleBase = 110f;      // radius of a medium circle, in layout units
+        const float StairsBubble = 70f;
+        const float GridTile = 256f;        // layout units per grid texture tile
+        static readonly Color LayoutBackColor = Hex(0x1A2332);
+        static readonly string[] BubbleColors =
+            { "3B82F6", "0EA5E9", "14B8A6", "22C55E", "F59E0B", "F97316", "EF4444", "EC4899", "8B5CF6", "64748B" };
+        static readonly float[] BubbleSizes = { 0.7f, 1f, 1.35f, 1.75f };
+        static readonly string[] BubbleSizeNames = { "Small", "Medium", "Large", "XL" };
+
+        class Bubble
+        {
+            public Room room;          // a room circle...
+            public DoorData stairs;    // ...or a stairs circle (stairs door to another floor)
+            public Room owner;         // room the stairs belong to
+            public Room stairsTarget;
+            public RectTransform rect;
+            public float radius;
+        }
+
+        GameObject layoutRoot;
+        Image layoutBackground;
+        RawImage layoutGrid;
+        Texture2D layoutGridTexture;
+        RectTransform layoutWorld, layoutLines, layoutNodes;
+        RectTransform layoutFloorContent;
+        RectTransform layoutBottom;
+        TextMeshProUGUI layoutHint;
+        GameObject layoutAddButton, layoutCancelConnect;
+        readonly List<Bubble> bubbles = new List<Bubble>();
+        bool layoutOpen;
+        bool hideLayoutWhenBlack;
+        string layoutFloorId;
+        float layoutZoom = 1f;
+        Vector2 layoutPan;
+        Room layoutConnectFrom;
+
+        // input
+        bool layoutPressing, layoutMoved;
+        Vector2 layoutPressPos, layoutLastPos;
+        Bubble layoutPressBubble;
+        float layoutPinchDist;
+
+        void BuildLayoutUI()
+        {
+            var root = NewRect("Layout", canvasRoot);
+            Stretch(root);
+            layoutBackground = root.gameObject.AddComponent<Image>();
+            layoutBackground.color = LayoutBackColor; // also blocks touches to the 360 view
+            layoutRoot = root.gameObject;
+
+            // Thin grid lines (tiled texture, moved with the view).
+            layoutGridTexture = new Texture2D(128, 128, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Bilinear };
+            var px = new Color[128 * 128];
+            for (int y = 0; y < 128; y++)
+                for (int x = 0; x < 128; x++)
+                {
+                    float a = 0f;
+                    if (x % 32 == 0 || y % 32 == 0) a = 0.05f;
+                    if (x == 0 || y == 0) a = 0.10f;
+                    px[y * 128 + x] = new Color(1f, 1f, 1f, a);
+                }
+            layoutGridTexture.SetPixels(px);
+            layoutGridTexture.Apply(false);
+            layoutGrid = NewRect("Grid", root).gameObject.AddComponent<RawImage>();
+            Stretch(layoutGrid.rectTransform);
+            layoutGrid.texture = layoutGridTexture;
+            layoutGrid.raycastTarget = false;
+
+            layoutWorld = NewRect("World", root);
+            layoutWorld.anchorMin = layoutWorld.anchorMax = new Vector2(0.5f, 0.5f);
+            layoutWorld.sizeDelta = Vector2.zero;
+            layoutLines = NewRect("Lines", layoutWorld);
+            layoutLines.anchorMin = layoutLines.anchorMax = new Vector2(0.5f, 0.5f);
+            layoutNodes = NewRect("Circles", layoutWorld);
+            layoutNodes.anchorMin = layoutNodes.anchorMax = new Vector2(0.5f, 0.5f);
+
+            var safe = NewSafeArea("Layout Safe Area", root);
+
+            // Back (top left) and title
+            var back = MakeIconButton(safe, chevronIcon, 112f, RequestCloseLayout);
+            back.GetComponent<Image>().color = SurfaceColor;
+            var backRt = (RectTransform)back.transform;
+            backRt.anchorMin = backRt.anchorMax = backRt.pivot = new Vector2(0, 1);
+            backRt.anchoredPosition = new Vector2(30, -30);
+
+            var title = NewText(safe, "Layout", 44, TextAlignmentOptions.Center, true);
+            title.raycastTarget = false;
+            var trt = title.rectTransform;
+            trt.anchorMin = new Vector2(0, 1);
+            trt.anchorMax = new Vector2(1, 1);
+            trt.offsetMin = new Vector2(170, -142);
+            trt.offsetMax = new Vector2(-170, -30);
+
+            // Floor chips (scroll sideways when there are many)
+            var floorView = NewRect("Floors", safe);
+            floorView.anchorMin = new Vector2(0, 1);
+            floorView.anchorMax = new Vector2(1, 1);
+            floorView.offsetMin = new Vector2(30, -262);
+            floorView.offsetMax = new Vector2(-30, -166);
+            floorView.gameObject.AddComponent<Image>().color = new Color(0, 0, 0, 0);
+            floorView.gameObject.AddComponent<RectMask2D>();
+            layoutFloorContent = NewRect("Content", floorView);
+            layoutFloorContent.anchorMin = new Vector2(0.5f, 0);
+            layoutFloorContent.anchorMax = new Vector2(0.5f, 1);
+            layoutFloorContent.pivot = new Vector2(0.5f, 0.5f);
+            layoutFloorContent.sizeDelta = Vector2.zero;
+            var fh = layoutFloorContent.gameObject.AddComponent<HorizontalLayoutGroup>();
+            fh.spacing = 16;
+            fh.childAlignment = TextAnchor.MiddleCenter;
+            fh.childControlWidth = true;
+            fh.childControlHeight = true;
+            fh.childForceExpandWidth = false;
+            fh.childForceExpandHeight = true;
+            layoutFloorContent.gameObject.AddComponent<ContentSizeFitter>().horizontalFit = ContentSizeFitter.FitMode.PreferredSize;
+            var fs = floorView.gameObject.AddComponent<ScrollRect>();
+            fs.viewport = floorView;
+            fs.content = layoutFloorContent;
+            fs.vertical = false;
+            fs.movementType = ScrollRect.MovementType.Clamped;
+
+            // Bottom panel: hint + Add room / Cancel
+            layoutBottom = NewRect("Bottom", safe);
+            layoutBottom.anchorMin = layoutBottom.anchorMax = layoutBottom.pivot = new Vector2(0.5f, 0);
+            layoutBottom.anchoredPosition = new Vector2(0, 30);
+            var bImg = layoutBottom.gameObject.AddComponent<Image>();
+            Round(bImg, 44f);
+            bImg.color = SurfaceColor;
+            layoutHint = NewText(layoutBottom, "", 30, TextAlignmentOptions.Center);
+            layoutHint.color = MutedTextColor;
+            layoutHint.raycastTarget = false;
+            var hrt = layoutHint.rectTransform;
+            hrt.anchorMin = new Vector2(0, 1);
+            hrt.anchorMax = new Vector2(1, 1);
+            hrt.offsetMin = new Vector2(36, -110);
+            hrt.offsetMax = new Vector2(-36, -16);
+
+            var row = NewRect("Buttons", layoutBottom);
+            row.anchorMin = new Vector2(0, 0);
+            row.anchorMax = new Vector2(1, 0);
+            row.pivot = new Vector2(0.5f, 0);
+            row.offsetMin = new Vector2(30, 28);
+            row.offsetMax = new Vector2(-30, 132);
+            var rh = row.gameObject.AddComponent<HorizontalLayoutGroup>();
+            rh.spacing = 20;
+            rh.childControlWidth = true;
+            rh.childControlHeight = true;
+            rh.childForceExpandWidth = true;
+            rh.childForceExpandHeight = true;
+            layoutAddButton = MakePillButton(row, "+  Add room", AccentColor, 104f, OnLayoutAddRoom).gameObject;
+            layoutCancelConnect = MakePillButton(row, "Done connecting", NeutralColor, 104f, () =>
+            {
+                layoutConnectFrom = null;
+                RebuildLayout();
+            }).gameObject;
+
+            layoutRoot.SetActive(false);
+        }
+
+        // ---- open / close ----
+
+        void OpenLayout()
+        {
+            if (project == null || mode != Mode.Viewing || transitioning || busy || layoutOpen) return;
+            SetMenuOpen(false);
+            layoutFloorId = currentRoom != null ? currentRoom.data.floorId : project.floors[0].id;
+            layoutConnectFrom = null;
+            StartCoroutine(FadeSwap(() =>
+            {
+                layoutOpen = true;
+                layoutRoot.SetActive(true);
+                hintBox.SetActive(false);
+                layoutZoom = 1f;
+                RebuildLayout();
+                CenterLayoutOn(currentRoom);
+            }));
+        }
+
+        IEnumerator FadeSwap(Action swap)
+        {
+            transitioning = true;
+            fade.raycastTarget = true;
+            yield return Fade(0f, 1f, 0.2f);
+            swap();
+            yield return Fade(1f, 0f, 0.2f);
+            fade.raycastTarget = false;
+            transitioning = false;
+        }
+
+        void RequestCloseLayout()
+        {
+            if (!layoutOpen || transitioning) return;
+            if (!CanLeaveLayout()) return;
+            CloseLayoutTo(null);
+        }
+
+        // Every room needs a 360 photo before leaving Layout (creator).
+        bool CanLeaveLayout()
+        {
+            if (!CanEdit) return true;
+            var missing = rooms.FindAll(r => !HasPhoto(r));
+            if (missing.Count == 0) return true;
+            var names = new List<string>();
+            foreach (Room r in missing) names.Add(r.data.name);
+            RectTransform box = BeginDialog("Add 360 photos first", 900, 560);
+            AddMessage(box, "These rooms need a 360° photo: <b>" + string.Join(", ", names.ToArray()) +
+                "</b>. Tap a room to add its photo, or delete it.");
+            AddButtonRow(box, new SheetAction("OK", AccentColor, CloseDialog));
+            EndDialog();
+            return false;
+        }
+
+        void CloseLayoutTo(Room target)
+        {
+            layoutConnectFrom = null;
+            if (target == null)
+                target = currentRoom != null && rooms.Contains(currentRoom) && HasPhoto(currentRoom) ? currentRoom : FirstRoomWithPhoto();
+            if (target != null && target != currentRoom)
+            {
+                hideLayoutWhenBlack = true; // EnterRoom hides Layout once the screen is black
+                StartCoroutine(EnterRoom(target, null, null));
+            }
+            else StartCoroutine(FadeSwap(() =>
+            {
+                HideLayoutNow();
+                RebuildMarkers();
+                RefreshMenu();
+                if (currentRoom != null) StartNextDoorPlacement(); else RefreshUI();
+            }));
+        }
+
+        void HideLayoutNow()
+        {
+            layoutOpen = false;
+            layoutPressing = false;
+            layoutRoot.SetActive(false);
+        }
+
+        // ---- building the diagram ----
+
+        static Color ParseHex(string hex, Color fallback)
+        {
+            Color c;
+            if (!string.IsNullOrEmpty(hex) && ColorUtility.TryParseHtmlString("#" + hex, out c)) return c;
+            return fallback;
+        }
+
+        static float RoomRadius(Room r) { return BubbleBase * (r.data.size > 0f ? r.data.size : 1f); }
+        static Vector2 RoomPos(Room r) { return new Vector2(r.data.bx, r.data.by); }
+
+        // Stairs doors in rooms on this floor that lead to another floor.
+        List<Bubble> StairsLinks(string floorId)
+        {
+            var list = new List<Bubble>();
+            foreach (Room r in rooms)
+            {
+                if (r.data.floorId != floorId) continue;
+                foreach (DoorData d in r.data.doors)
+                {
+                    if (!d.IsStairs) continue;
+                    Room t = FindRoom(d.targetRoomId);
+                    if (t == null || t.data.floorId == floorId) continue;
+                    list.Add(new Bubble { stairs = d, owner = r, stairsTarget = t, radius = StairsBubble });
+                }
+            }
+            return list;
+        }
+
+        // Rooms (and stairs circles) not placed yet get a free spot, next to a connected circle if any.
+        void EnsureLaidOut(string floorId)
+        {
+            var floorRooms = rooms.FindAll(r => r.data.floorId == floorId);
+            var occupied = new List<Vector2>();
+            foreach (Room r in floorRooms) if (r.data.laidOut) occupied.Add(RoomPos(r));
+
+            int guard = 0;
+            while (floorRooms.Exists(r => !r.data.laidOut) && guard++ < 1000)
+            {
+                bool placed = false;
+                foreach (Room r in floorRooms)
+                {
+                    if (r.data.laidOut) continue;
+                    Room nb = floorRooms.Find(o => o.data.laidOut && Connected(o, r));
+                    if (nb == null) continue;
+                    PlaceRoom(r, FreeSpot(occupied, RoomPos(nb), 300f), occupied);
+                    placed = true;
+                }
+                if (placed) continue;
+                Room first = floorRooms.Find(r => !r.data.laidOut);
+                Vector2 around = occupied.Count > 0 ? occupied[0] : Vector2.zero;
+                PlaceRoom(first, FreeSpot(occupied, around, occupied.Count > 0 ? 300f : 0f), occupied);
+            }
+
+            foreach (Bubble s in StairsLinks(floorId))
+            {
+                if (s.stairs.laidOut) { occupied.Add(new Vector2(s.stairs.bx, s.stairs.by)); continue; }
+                Vector2 p = FreeSpot(occupied, RoomPos(s.owner), RoomRadius(s.owner) + 150f);
+                s.stairs.bx = p.x;
+                s.stairs.by = p.y;
+                s.stairs.laidOut = true;
+                occupied.Add(p);
+            }
+        }
+
+        static void PlaceRoom(Room r, Vector2 p, List<Vector2> occupied)
+        {
+            r.data.bx = p.x;
+            r.data.by = p.y;
+            r.data.laidOut = true;
+            occupied.Add(p);
+        }
+
+        static Vector2 FreeSpot(List<Vector2> occupied, Vector2 around, float startRadius)
+        {
+            const float minGap = 250f;
+            for (int ring = 0; ring < 40; ring++)
+            {
+                float rad = startRadius + ring * 220f;
+                int steps = rad < 1f ? 1 : 12;
+                for (int i = 0; i < steps; i++)
+                {
+                    float ang = (i * 30f - 20f) * Mathf.Deg2Rad;
+                    Vector2 p = around + new Vector2(Mathf.Cos(ang), Mathf.Sin(ang)) * rad;
+                    if (!occupied.Exists(o => Vector2.Distance(o, p) < minGap)) return p;
+                }
+            }
+            return around + new Vector2(UnityEngine.Random.Range(-400f, 400f), UnityEngine.Random.Range(-400f, 400f));
+        }
+
+        void RebuildLayout()
+        {
+            if (!layoutOpen || project == null) return;
+            if (!project.floors.Exists(f => f.id == layoutFloorId)) layoutFloorId = project.floors[0].id;
+            if (layoutConnectFrom != null && !rooms.Contains(layoutConnectFrom)) layoutConnectFrom = null;
+            EnsureLaidOut(layoutFloorId);
+
+            for (int i = layoutNodes.childCount - 1; i >= 0; i--) Destroy(layoutNodes.GetChild(i).gameObject);
+            bubbles.Clear();
+
+            foreach (Room r in rooms)
+            {
+                if (r.data.floorId != layoutFloorId) continue;
+                float rad = RoomRadius(r);
+                var rt = NewRect(r.data.name, layoutNodes);
+                rt.anchorMin = rt.anchorMax = new Vector2(0.5f, 0.5f);
+                rt.sizeDelta = new Vector2(rad * 2f, rad * 2f);
+                rt.anchoredPosition = RoomPos(r);
+
+                if (r == layoutConnectFrom) // white ring on the room being connected
+                {
+                    var ring = NewRect("Ring", rt).gameObject.AddComponent<Image>();
+                    Stretch(ring.rectTransform, -10f);
+                    ring.sprite = circleSprite;
+                    ring.color = Color.white;
+                    ring.raycastTarget = false;
+                }
+                var circle = NewRect("Circle", rt).gameObject.AddComponent<Image>();
+                Stretch(circle.rectTransform);
+                circle.sprite = circleSprite;
+                circle.color = ParseHex(r.data.color, AccentColor);
+                circle.raycastTarget = false;
+
+                bool photo = HasPhoto(r);
+                var name = NewText(rt, r.data.name, Mathf.Clamp(rad * 0.3f, 24f, 44f), TextAlignmentOptions.Center, true);
+                name.raycastTarget = false;
+                name.rectTransform.anchorMin = name.rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
+                name.rectTransform.sizeDelta = new Vector2(rad * 1.6f, rad * 1.1f);
+                if (!photo && CanEdit)
+                {
+                    name.rectTransform.anchoredPosition = new Vector2(0, rad * 0.12f);
+                    var tag = NewText(rt, "No photo", Mathf.Clamp(rad * 0.2f, 20f, 30f), TextAlignmentOptions.Center);
+                    tag.color = new Color(1f, 1f, 1f, 0.7f);
+                    tag.raycastTarget = false;
+                    tag.rectTransform.anchorMin = tag.rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
+                    tag.rectTransform.sizeDelta = new Vector2(rad * 1.6f, 40f);
+                    tag.rectTransform.anchoredPosition = new Vector2(0, -rad * 0.38f);
+                }
+                bubbles.Add(new Bubble { room = r, rect = rt, radius = rad });
+            }
+
+            foreach (Bubble s in StairsLinks(layoutFloorId))
+            {
+                var rt = NewRect("Stairs", layoutNodes);
+                rt.anchorMin = rt.anchorMax = new Vector2(0.5f, 0.5f);
+                rt.sizeDelta = new Vector2(StairsBubble * 2f, StairsBubble * 2f);
+                rt.anchoredPosition = new Vector2(s.stairs.bx, s.stairs.by);
+                var circle = rt.gameObject.AddComponent<Image>();
+                circle.sprite = circleSprite;
+                circle.color = NeutralColor;
+                circle.raycastTarget = false;
+                var icon = NewRect("Icon", rt).gameObject.AddComponent<Image>();
+                icon.rectTransform.anchorMin = icon.rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
+                icon.rectTransform.sizeDelta = new Vector2(StairsBubble * 1.25f, StairsBubble * 1.25f);
+                icon.sprite = stairsIcon;
+                icon.preserveAspect = true;
+                icon.raycastTarget = false;
+
+                var pill = NewRect("Label", rt);
+                pill.anchorMin = pill.anchorMax = new Vector2(0.5f, 0f);
+                pill.pivot = new Vector2(0.5f, 1f);
+                pill.sizeDelta = new Vector2(320, 52);
+                pill.anchoredPosition = new Vector2(0, -8);
+                var pillImg = pill.gameObject.AddComponent<Image>();
+                Pill(pillImg, 52f);
+                pillImg.color = new Color(0.04f, 0.07f, 0.13f, 0.8f);
+                pillImg.raycastTarget = false;
+                var label = NewText(pill, FloorName(s.stairsTarget.data.floorId) + " · " + s.stairsTarget.data.name, 24, TextAlignmentOptions.Center, true);
+                label.textWrappingMode = TextWrappingModes.NoWrap;
+                label.raycastTarget = false;
+                Stretch(label.rectTransform, 6f);
+
+                s.rect = rt;
+                bubbles.Add(s);
+            }
+
+            RebuildLayoutLines();
+            RebuildFloorChips();
+            RefreshLayoutChrome();
+        }
+
+        void RebuildLayoutLines()
+        {
+            for (int i = layoutLines.childCount - 1; i >= 0; i--) Destroy(layoutLines.GetChild(i).gameObject);
+
+            var floorRooms = rooms.FindAll(r => r.data.floorId == layoutFloorId);
+            for (int i = 0; i < floorRooms.Count; i++)
+                for (int j = i + 1; j < floorRooms.Count; j++)
+                {
+                    Room a = floorRooms[i], b = floorRooms[j];
+                    if (!Connected(a, b)) continue;
+                    bool stairs = a.data.doors.Exists(d => d.targetRoomId == b.data.id && d.IsStairs) ||
+                                  b.data.doors.Exists(d => d.targetRoomId == a.data.id && d.IsStairs);
+                    AddLayoutLine(RoomPos(a), RoomPos(b), stairs);
+                }
+            foreach (Bubble s in bubbles)
+                if (s.stairs != null) AddLayoutLine(RoomPos(s.owner), new Vector2(s.stairs.bx, s.stairs.by), false);
+        }
+
+        void AddLayoutLine(Vector2 a, Vector2 b, bool stairsIconInMiddle)
+        {
+            Vector2 d = b - a;
+            var line = NewRect("Line", layoutLines).gameObject.AddComponent<Image>();
+            line.color = new Color(1f, 1f, 1f, 0.55f);
+            line.raycastTarget = false;
+            var rt = line.rectTransform;
+            rt.anchorMin = rt.anchorMax = new Vector2(0.5f, 0.5f);
+            rt.sizeDelta = new Vector2(d.magnitude, 6f);
+            rt.anchoredPosition = (a + b) / 2f;
+            rt.localEulerAngles = new Vector3(0, 0, Mathf.Atan2(d.y, d.x) * Mathf.Rad2Deg);
+            if (!stairsIconInMiddle) return;
+            var dot = NewRect("Stairs", layoutLines).gameObject.AddComponent<Image>();
+            dot.sprite = circleSprite;
+            dot.color = NeutralColor;
+            dot.raycastTarget = false;
+            dot.rectTransform.anchorMin = dot.rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
+            dot.rectTransform.sizeDelta = new Vector2(76, 76);
+            dot.rectTransform.anchoredPosition = (a + b) / 2f;
+            var icon = NewRect("Icon", dot.rectTransform).gameObject.AddComponent<Image>();
+            icon.sprite = stairsIcon;
+            icon.preserveAspect = true;
+            icon.raycastTarget = false;
+            Stretch(icon.rectTransform, 10f);
+        }
+
+        void RebuildFloorChips()
+        {
+            for (int i = layoutFloorContent.childCount - 1; i >= 0; i--) Destroy(layoutFloorContent.GetChild(i).gameObject);
+            foreach (FloorData f in project.floors)
+            {
+                FloorData captured = f;
+                var chip = MakePillButton(layoutFloorContent, f.name, f.id == layoutFloorId ? AccentColor : NeutralColor, 84f, () => SwitchLayoutFloor(captured.id, null), 30f);
+                float w = chip.GetComponentInChildren<TextMeshProUGUI>().GetPreferredValues(f.name).x + 80f;
+                chip.gameObject.AddComponent<LayoutElement>().preferredWidth = Mathf.Max(200f, w);
+            }
+            if (CanEdit)
+            {
+                var add = MakePillButton(layoutFloorContent, "+  Add floor", new Color(1, 1, 1, 0.08f), 84f, () =>
+                {
+                    var f = new FloorData { id = ProjectStore.NewId(), name = NextFloorName() };
+                    project.floors.Add(f);
+                    MarkDirty();
+                    RefreshRoomList();
+                    SwitchLayoutFloor(f.id, null);
+                }, 30f);
+                add.gameObject.AddComponent<LayoutElement>().preferredWidth = 240f;
+            }
+        }
+
+        void RefreshLayoutChrome()
+        {
+            bool edit = CanEdit;
+            bool connecting = edit && layoutConnectFrom != null;
+            layoutAddButton.SetActive(edit && !connecting);
+            layoutCancelConnect.SetActive(connecting);
+            float width = Mathf.Min(1000f, SafeWidth() - 60f);
+            layoutBottom.sizeDelta = new Vector2(width, edit ? 250f : 130f);
+            var hrt = layoutHint.rectTransform;
+            hrt.offsetMin = new Vector2(36, edit ? -110f : -114f);
+            hrt.offsetMax = new Vector2(-36, -16f);
+            if (connecting)
+                layoutHint.text = "Tap a room to connect or disconnect it from <b>" + layoutConnectFrom.data.name +
+                    "</b>. Switch floor to join with stairs.";
+            else if (edit)
+                layoutHint.text = "Tap a circle to edit it · drag to move it · drag the grid to look around";
+            else
+                layoutHint.text = "Tap a room to view it in 360°";
+        }
+
+        void SwitchLayoutFloor(string floorId, Room centerOn)
+        {
+            layoutFloorId = floorId;
+            RebuildLayout();
+            if (centerOn == null) centerOn = rooms.Find(r => r.data.floorId == floorId);
+            CenterLayoutOn(centerOn);
+        }
+
+        void CenterLayoutOn(Room r)
+        {
+            Vector2 p = r != null && r.data.floorId == layoutFloorId ? RoomPos(r) : Vector2.zero;
+            layoutPan = -p * layoutZoom;
+        }
+
+        // Moves/zooms the world and the grid every frame.
+        void UpdateLayoutView()
+        {
+            layoutWorld.localScale = new Vector3(layoutZoom, layoutZoom, 1f);
+            layoutWorld.anchoredPosition = layoutPan;
+            Vector2 size = ((RectTransform)layoutRoot.transform).rect.size;
+            float tile = GridTile * layoutZoom;
+            layoutGrid.uvRect = new Rect((-size.x / 2f - layoutPan.x) / tile, (-size.y / 2f - layoutPan.y) / tile, size.x / tile, size.y / tile);
+        }
+
+        // ---- input ----
+
+        Vector2 ScreenToLayout(Vector2 screen)
+        {
+            float upp = canvasRoot.rect.width / Mathf.Max(1, Screen.width);
+            Vector2 local = (screen - new Vector2(Screen.width, Screen.height) / 2f) * upp;
+            return (local - layoutPan) / layoutZoom;
+        }
+
+        float UnitsPerPixel() { return canvasRoot.rect.width / Mathf.Max(1, Screen.width); }
+
+        // True when the pointer is on the diagram itself, not on a button or panel.
+        bool OnLayoutBackground(Vector2 screen)
+        {
+            if (EventSystem.current == null) return true;
+            var data = new PointerEventData(EventSystem.current) { position = screen };
+            raycastResults.Clear();
+            raycaster.Raycast(data, raycastResults);
+            return raycastResults.Count == 0 || raycastResults[0].gameObject == layoutRoot;
+        }
+
+        Bubble BubbleAt(Vector2 screen)
+        {
+            Vector2 p = ScreenToLayout(screen);
+            for (int i = bubbles.Count - 1; i >= 0; i--)
+            {
+                Bubble b = bubbles[i];
+                if (Vector2.Distance(p, b.rect.anchoredPosition) <= b.radius + 10f) return b;
+            }
+            return null;
+        }
+
+        void HandleLayoutInput()
+        {
+            // Pinch: zoom and pan.
+            if (Input.touchCount >= 2)
+            {
+                Touch a = Input.GetTouch(0), b = Input.GetTouch(1);
+                float dist = Vector2.Distance(a.position, b.position);
+                Vector2 mid = (a.position + b.position) / 2f;
+                if (layoutPinchDist <= 0f || a.phase == TouchPhase.Began || b.phase == TouchPhase.Began)
+                {
+                    layoutPinchDist = dist;
+                    layoutLastPos = mid;
+                    layoutPressing = false;
+                    return;
+                }
+                ZoomLayout(dist / layoutPinchDist, mid);
+                layoutPan += (mid - layoutLastPos) * UnitsPerPixel();
+                layoutPinchDist = dist;
+                layoutLastPos = mid;
+                layoutPressing = false;
+                return;
+            }
+            layoutPinchDist = 0f;
+
+            bool down, held, up;
+            Vector2 pos;
+            if (Input.touchCount == 1)
+            {
+                Touch t = Input.GetTouch(0);
+                pos = t.position;
+                down = t.phase == TouchPhase.Began;
+                up = t.phase == TouchPhase.Ended || t.phase == TouchPhase.Canceled;
+                held = !down && !up;
+            }
+            else if (!Application.isMobilePlatform)
+            {
+                pos = Input.mousePosition;
+                down = Input.GetMouseButtonDown(0);
+                up = Input.GetMouseButtonUp(0);
+                held = Input.GetMouseButton(0) && !down;
+                float wheel = Input.mouseScrollDelta.y;
+                if (Mathf.Abs(wheel) > 0.01f && OnLayoutBackground(pos)) ZoomLayout(Mathf.Pow(1.1f, wheel), pos);
+            }
+            else { layoutPressing = false; return; }
+
+            if (down)
+            {
+                layoutPressing = OnLayoutBackground(pos);
+                layoutMoved = false;
+                layoutPressPos = layoutLastPos = pos;
+                layoutPressBubble = layoutPressing ? BubbleAt(pos) : null;
+                return;
+            }
+            if (!layoutPressing) return;
+
+            if (held)
+            {
+                if (!layoutMoved && Vector2.Distance(pos, layoutPressPos) > 14f) layoutMoved = true;
+                if (layoutMoved)
+                {
+                    Vector2 delta = (pos - layoutLastPos) * UnitsPerPixel();
+                    if (CanEdit && layoutPressBubble != null) MoveBubble(layoutPressBubble, delta / layoutZoom);
+                    else layoutPan += delta;
+                }
+                layoutLastPos = pos;
+                return;
+            }
+
+            if (up)
+            {
+                layoutPressing = false;
+                if (!layoutMoved && layoutPressBubble != null) OnBubbleTapped(layoutPressBubble);
+                else if (layoutMoved && layoutPressBubble != null && CanEdit) MarkDirty();
+            }
+        }
+
+        void ZoomLayout(float factor, Vector2 screenPivot)
+        {
+            Vector2 before = ScreenToLayout(screenPivot);
+            layoutZoom = Mathf.Clamp(layoutZoom * factor, 0.3f, 2.5f);
+            Vector2 after = ScreenToLayout(screenPivot);
+            layoutPan += (after - before) * layoutZoom; // keep the point under the fingers still
+        }
+
+        void MoveBubble(Bubble b, Vector2 delta)
+        {
+            Vector2 p = b.rect.anchoredPosition + delta;
+            b.rect.anchoredPosition = p;
+            if (b.room != null) { b.room.data.bx = p.x; b.room.data.by = p.y; b.room.data.laidOut = true; }
+            else if (b.stairs != null) { b.stairs.bx = p.x; b.stairs.by = p.y; b.stairs.laidOut = true; }
+            RebuildLayoutLines();
+        }
+
+        // ---- actions ----
+
+        void OnBubbleTapped(Bubble b)
+        {
+            if (b.stairs != null) // stairs circle: go to that floor
+            {
+                SwitchLayoutFloor(b.stairsTarget.data.floorId, b.stairsTarget);
+                return;
+            }
+            Room r = b.room;
+            if (!CanEdit)
+            {
+                if (HasPhoto(r)) CloseLayoutTo(r);
+                return;
+            }
+            if (layoutConnectFrom != null)
+            {
+                Room from = layoutConnectFrom;
+                if (r != from)
+                {
+                    bool was = Connected(from, r);
+                    if (was) DisconnectRooms(from, r); else ConnectRooms(from, r);
+                    ShowHint((was ? "Disconnected " : "Connected ") + "<b>" + from.data.name + "</b> and <b>" + r.data.name + "</b>.", 2.5f);
+                }
+                layoutConnectFrom = null;
+                RebuildLayout();
+                return;
+            }
+            ShowBubbleActions(r);
+        }
+
+        void ShowBubbleActions(Room r)
+        {
+            var actions = new List<SheetAction>();
+            if (HasPhoto(r))
+                actions.Add(new SheetAction("View in 360°", AccentColor, () => { if (CanLeaveLayout()) CloseLayoutTo(r); }));
+            actions.Add(new SheetAction(HasPhoto(r) ? "Change 360° photo" : "Add 360° photo", HasPhoto(r) ? NeutralColor : AccentColor, () => PickImage(path =>
+            {
+                if (!CanEdit || !rooms.Contains(r)) return;
+                if (!ImportPhotoInto(r, path)) { ShowHint("Could not open that image. Try a JPG or PNG.", 4f); return; }
+                EnsureProjectThumbnail(r.data);
+                MarkDirty();
+                if (r == currentRoom) StartCoroutine(EnterRoomReload(r));
+                RefreshRoomList();
+                RebuildLayout();
+            })));
+            actions.Add(new SheetAction("Rename", NeutralColor, () =>
+                ShowTextDialog("Room name", r.data.name, "Type a name", newName =>
+                {
+                    r.data.name = newName;
+                    MarkDirty();
+                    RefreshRoomList();
+                    RebuildMarkers();
+                    RebuildLayout();
+                })));
+            actions.Add(new SheetAction("Size", NeutralColor, () => ShowSizeDialog(r)));
+            actions.Add(new SheetAction("Color", NeutralColor, () => ShowColorDialog(r)));
+            actions.Add(new SheetAction("Connect / disconnect", NeutralColor, () =>
+            {
+                layoutConnectFrom = r;
+                RebuildLayout();
+            }));
+            actions.Add(new SheetAction("Delete room", DangerColor, () =>
+                ShowConfirm("Delete room?", "\"" + r.data.name + "\" and its doors will be removed.", "Delete", DangerColor, () =>
+                {
+                    DeleteRoom(r);
+                    RebuildLayout();
+                })));
+            ShowActionSheet(r.data.name, actions.ToArray());
+        }
+
+        // The photo of the room on screen changed: load it again (behind Layout).
+        IEnumerator EnterRoomReload(Room r)
+        {
+            string path = ProjectStore.FileOf(project, r.data.imageFile);
+            Texture2D tex = path != null ? LoadTexture(path, Mathf.Min(maxTextureSize, SystemInfo.maxTextureSize)) : null;
+            if (tex != null)
+            {
+                if (currentTexture != null) Destroy(currentTexture);
+                currentTexture = tex;
+                sphereMaterial.mainTexture = tex;
+                if (sphereMaterial.HasProperty("_BaseMap")) sphereMaterial.SetTexture("_BaseMap", tex);
+            }
+            yield break;
+        }
+
+        void ShowSizeDialog(Room r)
+        {
+            RectTransform box = BeginDialog("Size", 900, 420);
+            var row = NewRect("Sizes", box);
+            row.anchorMin = new Vector2(0, 1);
+            row.anchorMax = new Vector2(1, 1);
+            row.offsetMin = new Vector2(40, -240);
+            row.offsetMax = new Vector2(-40, -136);
+            var hlg = row.gameObject.AddComponent<HorizontalLayoutGroup>();
+            hlg.spacing = 16;
+            hlg.childControlWidth = true;
+            hlg.childControlHeight = true;
+            hlg.childForceExpandWidth = true;
+            hlg.childForceExpandHeight = true;
+            float current = r.data.size > 0f ? r.data.size : 1f;
+            for (int i = 0; i < BubbleSizes.Length; i++)
+            {
+                float v = BubbleSizes[i];
+                bool selected = Mathf.Abs(current - v) < 0.01f;
+                MakePillButton(row, BubbleSizeNames[i], selected ? AccentColor : NeutralColor, 104f, () =>
+                {
+                    r.data.size = v;
+                    MarkDirty();
+                    RebuildLayout();
+                    ShowSizeDialog(r); // redraw with the new choice
+                }, 30f);
+            }
+            AddButtonRow(box, new SheetAction("Done", AccentColor, CloseDialog));
+            EndDialog();
+        }
+
+        void ShowColorDialog(Room r)
+        {
+            const int cols = 5;
+            const float sw = 120f, gap = 36f;
+            int rowsCount = (BubbleColors.Length + cols - 1) / cols;
+            float gridH = rowsCount * sw + (rowsCount - 1) * gap;
+            RectTransform box = BeginDialog("Color", 900, 130f + gridH + 40f + 152f);
+            var grid = NewRect("Colors", box);
+            grid.anchorMin = grid.anchorMax = new Vector2(0.5f, 1);
+            grid.pivot = new Vector2(0.5f, 1);
+            grid.sizeDelta = new Vector2(cols * sw + (cols - 1) * gap, gridH);
+            grid.anchoredPosition = new Vector2(0, -130);
+            var g = grid.gameObject.AddComponent<GridLayoutGroup>();
+            g.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
+            g.constraintCount = cols;
+            g.cellSize = new Vector2(sw, sw);
+            g.spacing = new Vector2(gap, gap);
+            string current = string.IsNullOrEmpty(r.data.color) ? BubbleColors[0] : r.data.color;
+            foreach (string hex in BubbleColors)
+            {
+                string h = hex;
+                var cell = NewRect("Swatch " + hex, grid);
+                if (string.Equals(h, current, StringComparison.OrdinalIgnoreCase)) // white ring on the current color
+                {
+                    var ring = NewRect("Ring", cell).gameObject.AddComponent<Image>();
+                    Stretch(ring.rectTransform, -8f);
+                    ring.sprite = circleSprite;
+                    ring.color = Color.white;
+                    ring.raycastTarget = false;
+                }
+                var img = NewRect("Color", cell).gameObject.AddComponent<Image>();
+                Stretch(img.rectTransform);
+                img.sprite = circleSprite;
+                img.color = ParseHex(h, AccentColor);
+                var btn = img.gameObject.AddComponent<Button>();
+                btn.targetGraphic = img;
+                btn.onClick.AddListener(() =>
+                {
+                    r.data.color = h == BubbleColors[0] ? "" : h;
+                    MarkDirty();
+                    CloseDialog();
+                    RebuildLayout();
+                });
+            }
+            AddButtonRow(box, new SheetAction("Cancel", NeutralColor, CloseDialog));
+            EndDialog();
+        }
+
+        void OnLayoutAddRoom()
+        {
+            if (!CanEdit) return;
+            Room r = CreateEmptyRoom(layoutFloorId);
+            var occupied = new List<Vector2>();
+            foreach (Bubble b in bubbles) occupied.Add(b.rect.anchoredPosition);
+            Vector2 center = ScreenToLayout(new Vector2(Screen.width, Screen.height) / 2f);
+            PlaceRoom(r, FreeSpot(occupied, center, 0f), occupied);
+            RefreshRoomList();
+            RebuildLayout();
+            ShowHint("Added <b>" + r.data.name + "</b>. Tap it to add a 360° photo.", 3f);
+        }
+
         void OnDestroy()
         {
+            if (layoutGridTexture != null) Destroy(layoutGridTexture);
             if (currentTexture != null) Destroy(currentTexture);
             foreach (Room r in rooms) if (r.thumbnail != null) Destroy(r.thumbnail);
             foreach (Texture2D t in homeThumbs) if (t != null) Destroy(t);
