@@ -1500,8 +1500,8 @@ namespace Viewer360
             if (!CanEdit || mode != Mode.Viewing || transitioning || busy) return;
             SetMenuOpen(false);
 
-            // Other rooms exist: ask for a new photo or a link to one of them.
-            if (currentRoom != null && rooms.Count > 1)
+            // Other rooms on this floor: ask for a new photo or a link to one of them.
+            if (currentRoom != null && rooms.Exists(r => r != currentRoom && r.data.floorId == currentRoom.data.floorId))
             {
                 ShowActionSheet("Add room",
                     new SheetAction("New room (pick photo)", AccentColor, AddNewRoom),
@@ -1556,10 +1556,8 @@ namespace Viewer360
         void ShowExistingRoomPicker()
         {
             if (!CanEdit || currentRoom == null) return;
-            var others = new List<Room>();
-            foreach (FloorData f in project.floors)
-                foreach (Room r in rooms)
-                    if (r != currentRoom && r.data.floorId == f.id) others.Add(r);
+            // Only rooms on the same floor can be connected this way.
+            var others = rooms.FindAll(r => r != currentRoom && r.data.floorId == currentRoom.data.floorId);
             if (others.Count == 0) { AddNewRoom(); return; }
 
             const float rowH = 136f, gap = 16f;
@@ -1604,11 +1602,7 @@ namespace Viewer360
                 bg.color = CardColor;
                 var btn = row.gameObject.AddComponent<Button>();
                 btn.targetGraphic = bg;
-                btn.onClick.AddListener(() =>
-                {
-                    bool sameFloor = captured.data.floorId == currentRoom.data.floorId;
-                    ShowLinkKindDialog(captured, sameFloor ? DoorData.Door : DoorData.Stairs);
-                });
+                btn.onClick.AddListener(() => ShowLinkKindDialog(captured, DoorData.Door));
 
                 var frame = NewRect("Thumbnail", row);
                 frame.anchorMin = frame.anchorMax = frame.pivot = new Vector2(0, 0.5f);
@@ -1633,7 +1627,7 @@ namespace Viewer360
                 nrt.anchorMax = new Vector2(1, 1);
                 nrt.offsetMin = new Vector2(144, 0);
                 nrt.offsetMax = new Vector2(-20, -16);
-                var sub = NewText(row, FloorName(r.data.floorId) + (linked ? "  ·  already connected" : ""), 26, TextAlignmentOptions.TopLeft);
+                var sub = NewText(row, linked ? "Already connected" : FloorName(r.data.floorId), 26, TextAlignmentOptions.TopLeft);
                 sub.color = MutedTextColor;
                 sub.textWrappingMode = TextWrappingModes.NoWrap;
                 sub.raycastTarget = false;
@@ -1648,16 +1642,14 @@ namespace Viewer360
             EndDialog();
         }
 
-        // Door or stairs to an existing room. Another floor: stairs only.
+        // Door or stairs to an existing room on the same floor.
         void ShowLinkKindDialog(Room target, string kind)
         {
-            bool sameFloor = target.data.floorId == currentRoom.data.floorId;
-            if (!sameFloor) kind = DoorData.Stairs;
             bool isDoor = kind == DoorData.Door;
 
             RectTransform box = BeginDialog("Connect to " + target.data.name, 900, 130f + 56f + 104f + 36f + 152f + 40f);
             float y = -125f;
-            AddSectionLabel(box, sameFloor ? "Connect with" : "Connect with (other floor: stairs only)", ref y);
+            AddSectionLabel(box, "Connect with", ref y);
             var kinds = NewRect("Kind", box);
             kinds.anchorMin = new Vector2(0, 1);
             kinds.anchorMax = new Vector2(1, 1);
@@ -1671,7 +1663,6 @@ namespace Viewer360
             hlg.childForceExpandHeight = true;
             MakeKindButton(kinds, "Door", doorIcon, isDoor, () => ShowLinkKindDialog(target, DoorData.Door));
             MakeKindButton(kinds, "Stairs", stairsIcon, !isDoor, () => ShowLinkKindDialog(target, DoorData.Stairs));
-            if (!sameFloor) SetDisabled(kinds.GetChild(0).GetComponent<Button>());
 
             AddButtonRow(box,
                 new SheetAction("Back", NeutralColor, ShowExistingRoomPicker),
@@ -2120,6 +2111,8 @@ namespace Viewer360
 
             if (menuPanel.activeSelf)
             {
+                TrackScrollSpeed();
+                SizeMenuTiles();
                 AnimateHeader();
                 float e = 1f - Mathf.Pow(1f - menuOpenAnim, 3f); // ease out
                 menuPanelRect.localScale = new Vector3(1f, Mathf.Max(0.001f, e), 1f);
@@ -2213,6 +2206,7 @@ namespace Viewer360
         void RefreshRoomList()
         {
             if (roomListContent == null) return;
+            IgnoreScrollSpeed();
             for (int i = roomListContent.childCount - 1; i >= 0; i--)
                 Destroy(roomListContent.GetChild(i).gameObject);
 
@@ -3096,6 +3090,8 @@ namespace Viewer360
             var expand = MakeIconButton(menuPanelRect, chevronIcon, 84f, () =>
             {
                 menuExpanded = !menuExpanded;
+                roomListScroll.StopMovement();
+                IgnoreScrollSpeed();
                 expandIcon.localEulerAngles = new Vector3(0, 0, menuExpanded ? 180f : 0f);
                 RefreshRoomList();
             });
@@ -3159,7 +3155,8 @@ namespace Viewer360
         {
             var header = NewRect("Header", panel);
             headerLayout = header.gameObject.AddComponent<LayoutElement>();
-            headerLayout.preferredHeight = HeaderOpenHeight();
+            headerLayout.preferredHeight = headerLayout.minHeight = HeaderOpenHeight();
+            header.gameObject.AddComponent<RectMask2D>(); // never paints over the room list
 
             // Full content, pivot at the top so it squashes upward.
             headerFull = NewRect("Full", header);
@@ -3222,20 +3219,36 @@ namespace Viewer360
             fold.GetComponent<Image>().color = NeutralColor;
             var foldRt = (RectTransform)fold.transform;
             foldRt.anchorMin = foldRt.anchorMax = new Vector2(0.5f, 0f);
-            foldRt.pivot = new Vector2(0.5f, 0.5f);
-            foldRt.anchoredPosition = new Vector2(0, 4);
+            foldRt.pivot = new Vector2(0.5f, 0f);
+            foldRt.anchoredPosition = new Vector2(0, 4); // inside the header, under the open section
             foldRt.Find("Icon").localEulerAngles = new Vector3(0, 0, -90f); // < turned to point up
             headerFoldGroup = fold.gameObject.AddComponent<CanvasGroup>();
         }
 
         const float HeaderBarHeight = 64f;
+        const float HeaderFoldReserve = 74f; // space under the open section for the ^ button
+        readonly List<LayoutElement> menuTiles = new List<LayoutElement>();
+
+        // Same tile width in Creator and Client: sized as if three tiles share the row.
+        void SizeMenuTiles()
+        {
+            float inner = menuWidth - 56f;
+            float w = Mathf.Floor(Mathf.Clamp((inner - 2f * 18f) / 3f, 120f, 190f));
+            foreach (LayoutElement le in menuTiles)
+                if (!Mathf.Approximately(le.preferredWidth, w)) le.minWidth = le.preferredWidth = w;
+        }
+
+        float HeaderContentHeight()
+        {
+            float h = 130f + 18f + 110f;
+            if (CanEdit) h += 104f + 18f;
+            return h;
+        }
 
         // Open height: tiles 130 + add 104 + sensitivity 110 + gaps, plus room for the ^ button.
         float HeaderOpenHeight()
         {
-            float h = 130f + 18f + 110f + 40f;
-            if (CanEdit) h += 104f + 18f;
-            return h;
+            return HeaderContentHeight() + HeaderFoldReserve;
         }
 
         GameObject MakeBarIcon(Transform bar, Sprite icon)
@@ -3249,11 +3262,14 @@ namespace Viewer360
             return img.gameObject;
         }
 
-        // Rounded tile with an icon and a label under it.
+        // Rounded tile with an icon and a label under it. All tiles share one width (see SizeMenuTiles).
         Button MakeTileButton(Transform parent, Sprite icon, string label, UnityAction onClick)
         {
             var rt = NewRect("Tile " + label, parent);
-            rt.gameObject.AddComponent<LayoutElement>().preferredWidth = 190;
+            var le = rt.gameObject.AddComponent<LayoutElement>();
+            le.minWidth = le.preferredWidth = 190;
+            le.flexibleWidth = 0;
+            menuTiles.Add(le);
             var img = rt.gameObject.AddComponent<Image>();
             Round(img, 28f);
             img.color = NeutralColor;
@@ -3287,6 +3303,33 @@ namespace Viewer360
         {
             headerOpen = open;
             scrollYAtOpen = roomListContent != null ? roomListContent.anchoredPosition.y : 0f;
+            IgnoreScrollSpeed();
+        }
+
+        // List rebuilds and layout changes make the scroll position jump; that is not a flick.
+        void IgnoreScrollSpeed()
+        {
+            scrollSpeedIgnoreUntil = Time.unscaledTime + 0.45f;
+            scrollSpeed = 0f;
+            lastScrollY = roomListContent != null ? roomListContent.anchoredPosition.y : 0f;
+        }
+
+        float lastScrollY, scrollSpeed, scrollSpeedIgnoreUntil;
+        const float FastScrollUpSpeed = 3000f; // canvas units per second
+
+        // A quick flick toward the top opens the folded section, wherever the list is.
+        // Slow scrolling up does not.
+        void TrackScrollSpeed()
+        {
+            if (roomListContent == null) return;
+            float y = roomListContent.anchoredPosition.y;
+            float dt = Mathf.Max(Time.unscaledDeltaTime, 0.001f);
+            float raw = (y - lastScrollY) / dt;
+            lastScrollY = y;
+            if (Time.unscaledTime < scrollSpeedIgnoreUntil || !menuOpen) { scrollSpeed = 0f; return; }
+            scrollSpeed = Mathf.Lerp(scrollSpeed, raw, 1f - Mathf.Exp(-dt * 25f));
+            bool animating = headerAnim > 0.001f && headerAnim < 0.999f;
+            if (!headerOpen && !animating && scrollSpeed < -FastScrollUpSpeed) SetHeaderOpen(true);
         }
 
         // Scrolling down the room list folds the top section.
@@ -3303,7 +3346,9 @@ namespace Viewer360
                 headerAnim = Mathf.MoveTowards(headerAnim, target, Time.unscaledDeltaTime / 0.2f);
             float e = headerAnim * headerAnim * (3f - 2f * headerAnim); // smooth
 
-            headerLayout.preferredHeight = Mathf.Lerp(HeaderBarHeight, HeaderOpenHeight(), e);
+            float hh = Mathf.Lerp(HeaderBarHeight, HeaderOpenHeight(), e);
+            headerLayout.preferredHeight = headerLayout.minHeight = hh; // the list shrinks, not the header
+            headerFull.sizeDelta = new Vector2(0, HeaderContentHeight());
             headerFull.localScale = new Vector3(1f, Mathf.Max(0.001f, e), 1f);
             headerFullGroup.alpha = e;
             headerFullGroup.blocksRaycasts = headerFullGroup.interactable = e > 0.95f;
