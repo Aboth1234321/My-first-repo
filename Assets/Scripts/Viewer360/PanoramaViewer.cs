@@ -1956,7 +1956,10 @@ namespace Viewer360
                 bool existing = pendingIsExisting;
                 pendingRoom = null;
                 pendingIsExisting = false;
-                currentRoom.data.doors.Add(new DoorData { targetRoomId = newRoom.data.id, kind = pendingKind, Direction = dir });
+                // A line drawn in Layout may already have made this door: give it its spot.
+                DoorData waiting = existing ? currentRoom.data.doors.Find(d => d.unplaced && d.targetRoomId == newRoom.data.id) : null;
+                if (waiting != null) { waiting.Direction = dir; waiting.unplaced = false; waiting.kind = pendingKind; }
+                else currentRoom.data.doors.Add(new DoorData { targetRoomId = newRoom.data.id, kind = pendingKind, Direction = dir });
                 if (existing) MarkDirty();
                 else AddRoom(newRoom);
                 mode = Mode.Viewing;
@@ -4148,7 +4151,7 @@ namespace Viewer360
             rh.childForceExpandWidth = true;
             rh.childForceExpandHeight = true;
             layoutAddButton = MakePillButton(row, "+  Add room", AccentColor, 104f, OnLayoutAddRoom).gameObject;
-            layoutCancelConnect = MakePillButton(row, "Done connecting", NeutralColor, 104f, () =>
+            layoutCancelConnect = MakePillButton(row, "Cancel", NeutralColor, 104f, () =>
             {
                 layoutConnectFrom = null;
                 RebuildLayout();
