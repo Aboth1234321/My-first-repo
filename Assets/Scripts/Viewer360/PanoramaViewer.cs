@@ -338,6 +338,7 @@ namespace Viewer360
         const string PrefSensitivity = "viewer.sensitivity";
         const string PrefCreatorMode = "viewer.creatorMode";
         const string PrefArabic = "viewer.arabic";
+        const string PrefTutorial = "viewer.tutorial.";
 
         class Room
         {
@@ -1225,6 +1226,11 @@ namespace Viewer360
             viewerRoot.SetActive(false);
             LayoutPages(); // place both pages and show the current mode's page
             RefreshProjectList();
+            ShowTutorial("home",
+                T("Welcome to {0}. Make 360° tours of your interiors and share them with your clients.", AppTitle),
+                "Swipe left or right, or use the switch at the bottom, to change between Creator and Client.",
+                "Creator: tap <b>+ New project</b> to start. Client: tap <b>Import</b> to open a .pano file you received.",
+                "Tap the globe at the top right to switch between English and Arabic.");
         }
 
         // Fills both pages. Each thumbnail is loaded once and shared by the two cards.
@@ -2291,6 +2297,45 @@ namespace Viewer360
             yield return Fade(1f, 0f, 0.25f);
             fade.raycastTarget = false;
             transitioning = false;
+            if (mode == Mode.Viewing) ShowViewerTutorial();
+        }
+
+        void ShowViewerTutorial()
+        {
+            var steps = new List<string>
+            {
+                "Drag to look around. Pinch, or use the mouse wheel, to zoom.",
+                "Tap a door or stairs icon to walk to the next room.",
+                "The menu at the top right has all rooms, the Layout and Export."
+            };
+            if (CanEdit) steps.Add("To add the next room, open the menu, tap <b>+ Add room</b>, then place its door in the photo.");
+            steps.Add("The sun / moon button switches to night photos when a room has one.");
+            if (VrAvailable) steps.Add("Tap the VR button and put your phone in a headset. Look at a door for a moment to go through it. Look down to face the start view again.");
+            ShowTutorial(CanEdit ? "viewer.creator" : "viewer.client", steps.ToArray());
+        }
+
+        // First-time tips, one popup per step. "Skip tutorial" turns all of them off.
+        void ShowTutorial(string id, params string[] steps)
+        {
+            if (vrMode || openDialog != null || steps.Length == 0) return;
+            if (PlayerPrefs.GetInt(PrefTutorial + "skip", 0) == 1 || PlayerPrefs.GetInt(PrefTutorial + id, 0) == 1) return;
+            PlayerPrefs.SetInt(PrefTutorial + id, 1);
+            ShowTutorialStep(steps, 0);
+        }
+
+        void ShowTutorialStep(string[] steps, int i)
+        {
+            bool last = i == steps.Length - 1;
+            RectTransform box = BeginDialog(T("Tip {0} of {1}", i + 1, steps.Length), 900, 600);
+            AddMessage(box, steps[i]);
+            AddButtonRow(box,
+                new SheetAction("Skip tutorial", NeutralColor, () => { PlayerPrefs.SetInt(PrefTutorial + "skip", 1); CloseDialog(); }),
+                new SheetAction(last ? "Got it" : "Next", AccentColor, () =>
+                {
+                    if (last) CloseDialog();
+                    else ShowTutorialStep(steps, i + 1);
+                }));
+            EndDialog();
         }
 
         IEnumerator Fade(float from, float to, float duration)
@@ -4383,6 +4428,24 @@ namespace Viewer360
             "Could not add the night photo.", "تعذر إضافة الصورة الليلية.",
             "Done", "تم",
             "Added <b>{0}</b>. Tap it to add a 360° photo.", "تمت إضافة <b>{0}</b>. اضغط عليها لإضافة صورة 360°.",
+            "Tip {0} of {1}", "نصيحة {0} من {1}",
+            "Next", "التالي",
+            "Got it", "فهمت",
+            "Skip tutorial", "تخطي الشرح",
+            "Welcome to {0}. Make 360° tours of your interiors and share them with your clients.", "مرحباً بك في {0}. اصنع جولات 360° لتصاميمك الداخلية وشاركها مع عملائك.",
+            "Swipe left or right, or use the switch at the bottom, to change between Creator and Client.", "اسحب يميناً أو يساراً، أو استخدم المفتاح في الأسفل، للتبديل بين المصمم والعميل.",
+            "Creator: tap <b>+ New project</b> to start. Client: tap <b>Import</b> to open a .pano file you received.", "المصمم: اضغط <b>+ مشروع جديد</b> للبدء. العميل: اضغط <b>استيراد</b> لفتح ملف .pano استلمته.",
+            "Tap the globe at the top right to switch between English and Arabic.", "اضغط على الكرة الأرضية أعلى اليمين للتبديل بين الإنجليزية والعربية.",
+            "Drag to look around. Pinch, or use the mouse wheel, to zoom.", "اسحب للنظر حولك. قرّب بإصبعين، أو استخدم عجلة الفأرة، للتكبير.",
+            "Tap a door or stairs icon to walk to the next room.", "اضغط على أيقونة باب أو درج للانتقال إلى الغرفة التالية.",
+            "The menu at the top right has all rooms, the Layout and Export.", "القائمة أعلى اليمين فيها كل الغرف والمخطط والتصدير.",
+            "To add the next room, open the menu, tap <b>+ Add room</b>, then place its door in the photo.", "لإضافة الغرفة التالية، افتح القائمة واضغط <b>+ إضافة غرفة</b>، ثم ضع بابها في الصورة.",
+            "The sun / moon button switches to night photos when a room has one.", "زر الشمس / القمر يبدّل إلى الصور الليلية إن وُجدت للغرفة.",
+            "Tap the VR button and put your phone in a headset. Look at a door for a moment to go through it. Look down to face the start view again.", "اضغط زر VR وضع هاتفك في النظارة. انظر إلى باب لحظة للمرور منه. انظر للأسفل للعودة إلى الاتجاه الأول.",
+            "Each circle is a room and each line is a door between two rooms. Floors are at the top.", "كل دائرة غرفة وكل خط باب بين غرفتين. الطوابق في الأعلى.",
+            "Tap a circle for its tools. Hold a circle to delete. Drag a circle to move it.", "اضغط دائرة لعرض أدواتها. اضغط مطولاً للحذف. اسحب الدائرة لتحريكها.",
+            "Drag the empty space to move around. Pinch or scroll to zoom.", "اسحب المساحة الفارغة للتنقل. قرّب بإصبعين أو بالعجلة للتكبير.",
+            "Tap a room to view it in 360°.", "اضغط على غرفة لعرضها بـ 360°.",
         };
 
         bool arabic;
@@ -5146,6 +5209,16 @@ namespace Viewer360
                 layoutZoom = 1f;
                 RebuildLayout();
                 CenterLayoutOn(currentRoom);
+                if (CanEdit)
+                    ShowTutorial("layout.creator",
+                        "Each circle is a room and each line is a door between two rooms. Floors are at the top.",
+                        "Tap a circle for its tools. Hold a circle to delete. Drag a circle to move it.",
+                        "Drag the empty space to move around. Pinch or scroll to zoom.");
+                else
+                    ShowTutorial("layout.client",
+                        "Each circle is a room and each line is a door between two rooms. Floors are at the top.",
+                        "Tap a room to view it in 360°.",
+                        "Drag the empty space to move around. Pinch or scroll to zoom.");
             }));
         }
 
