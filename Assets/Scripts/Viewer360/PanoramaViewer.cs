@@ -577,19 +577,27 @@ namespace Viewer360
 
         void LoadFonts()
         {
-            Font inter = null, interBold = null, cairo = null, cairoBold = null, other = null, otherBold = null;
+            Font inter = null, interBold = null, other = null, otherBold = null;
+            TMP_FontAsset arabic = null, arabicBold = null;
             foreach (Font f in Resources.LoadAll<Font>("Fonts"))
             {
                 string n = f.name.ToLowerInvariant();
                 bool bold = n.Contains("bold");
-                if (n.StartsWith("inter")) { if (bold) interBold = f; else inter = f; }
-                else if (n.StartsWith("cairo")) { if (bold) cairoBold = f; else cairo = f; }
-                else if (bold) { if (otherBold == null) otherBold = f; }
+                if (n.StartsWith("inter")) { if (bold) interBold = f; else inter = f; continue; }
+                if (bold) { if (otherBold == null) otherBold = f; }
                 else if (other == null) other = f;
+                if (bold ? arabicBold != null : arabic != null) continue;
+                TMP_FontAsset asset = MakeFontAsset(f, null);
+                if (asset != null && asset.HasCharacter('\uFED1', false, true))
+                {
+                    if (bold) arabicBold = asset; else arabic = asset;
+                }
             }
+            if (arabic == null) arabic = arabicBold;
+            if (arabicBold == null) arabicBold = arabic;
+            if (arabic == null)
+                Debug.LogWarning("[PanoramaViewer] No Arabic font with joined letters in Assets/Resources/Fonts. Add Vazirmatn-Regular.ttf and Vazirmatn-Bold.ttf.");
 
-            TMP_FontAsset arabic = MakeFontAsset(cairo, null);
-            TMP_FontAsset arabicBold = MakeFontAsset(cairoBold, null) ?? arabic;
             regularFont = MakeFontAsset(inter ?? other, arabic);
             strongFont = MakeFontAsset(interBold ?? otherBold, arabicBold);
             if (regularFont == null) regularFont = strongFont ?? arabic;
@@ -4555,8 +4563,22 @@ go(P.start,false);
         {
             if (Translatable(en)) liveTexts[t] = en;
             else liveTexts.Remove(t);
-            t.text = T(en);
+            string shown = T(en);
+            t.text = shown;
+            bool rtl = HasArabic(shown);
+            if (rtl && t.overflowMode == TextOverflowModes.Ellipsis) { t.overflowMode = TextOverflowModes.Overflow; arabicOverflow.Add(t); }
+            else if (!rtl && arabicOverflow.Remove(t)) t.overflowMode = TextOverflowModes.Ellipsis;
             if (liveTexts.Count > 1500) PruneLiveTexts();
+        }
+
+        readonly HashSet<TMP_Text> arabicOverflow = new HashSet<TMP_Text>();
+
+        static bool HasArabic(string text)
+        {
+            if (text == null) return false;
+            foreach (char c in text)
+                if ((c >= '\u0600' && c <= '\u06FF') || (c >= '\uFB50' && c <= '\uFEFF')) return true;
+            return false;
         }
 
         void PruneLiveTexts()
@@ -4564,6 +4586,7 @@ go(P.start,false);
             var dead = new List<TMP_Text>();
             foreach (var kv in liveTexts) if (kv.Key == null) dead.Add(kv.Key);
             foreach (TMP_Text t in dead) liveTexts.Remove(t);
+            arabicOverflow.RemoveWhere(t => t == null);
         }
 
         void SetLanguage(bool toArabic)
@@ -4571,7 +4594,7 @@ go(P.start,false);
             arabic = toArabic;
             PlayerPrefs.SetInt(PrefArabic, arabic ? 1 : 0);
             PruneLiveTexts();
-            foreach (var kv in liveTexts) kv.Key.text = T(kv.Value);
+            foreach (var kv in new List<KeyValuePair<TMP_Text, string>>(liveTexts)) SetText(kv.Key, kv.Value);
             foreach (TextMeshProUGUI l in langLabels) if (l != null) l.text = arabic ? "AR" : "EN";
             if (project == null) RefreshProjectList();
             else
@@ -4615,12 +4638,12 @@ go(P.start,false);
             TMP_FontAsset font = strong ? strongFont : regularFont;
             if (font != null) tmp.font = font;
             if (strong && (font == null || strongFont == regularFont)) tmp.fontStyle = FontStyles.Bold;
-            SetText(tmp, text);
             tmp.fontSize = size;
             tmp.alignment = align;
             tmp.color = TextColor;
             tmp.textWrappingMode = TextWrappingModes.Normal;
             tmp.overflowMode = TextOverflowModes.Ellipsis;
+            SetText(tmp, text);
             return tmp;
         }
 
