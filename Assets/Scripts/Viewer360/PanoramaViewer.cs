@@ -1869,6 +1869,7 @@ go(P.start,false);
 
         readonly List<string> undoStack = new List<string>(), redoStack = new List<string>();
         string undoBase;
+        bool restoringUndo;
         int lastDirtyFrame = -1;
         const int UndoLimit = 30;
         CanvasGroup undoGroup, redoGroup;
@@ -1879,6 +1880,7 @@ go(P.start,false);
             if (project == null || undoBase == null) return;
             string now = JsonUtility.ToJson(project);
             if (now == undoBase) return;
+            if (restoringUndo) { undoBase = now; return; }
             if (Time.frameCount != lastDirtyFrame || undoStack.Count == 0)
             {
                 undoStack.Add(undoBase);
@@ -1915,7 +1917,9 @@ go(P.start,false);
             from.RemoveAt(from.Count - 1);
             to.Add(undoBase);
             undoBase = target;
-            RestoreSnapshot(target);
+            restoringUndo = true;
+            try { RestoreSnapshot(target); }
+            finally { restoringUndo = false; }
             dirty = true;
             RefreshUndoButtons();
             ShowHint(redo ? "Redo" : "Undo", 1f);
