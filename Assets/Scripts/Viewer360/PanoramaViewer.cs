@@ -392,6 +392,14 @@ namespace Viewer360
         [Tooltip("VR: seconds to look at a door before going through it.")]
         [SerializeField] float vrGazeSeconds = 1.5f;
 
+        [Header("VR")]
+        [Tooltip("Lets you try VR in the Unity Editor (drag the mouse to look around).")]
+        [SerializeField] bool allowVrInEditor = true;
+        [Tooltip("Phones only: screens bigger than this (inches, diagonal) are tablets and get no VR.")]
+        [SerializeField] float vrMaxScreenInches = 7f;
+        [Tooltip("VR: how close to a door you must look before it shows (degrees).")]
+        [SerializeField] float vrDoorShowAngle = 25f;
+
         // ---- palette (Tailwind "Slate" grays + "Blue" accent) ----
         static readonly Color BackgroundColor = Hex(0x0B1120);       // slate-950, blue-tinted
         static readonly Color SurfaceColor = Hex(0x111827, 0.96f);   // panels, dialogs
@@ -428,7 +436,33 @@ namespace Viewer360
         bool creatorMode = true;
         float sensitivity = 1f;
 
-        bool CanEdit { get { return creatorMode && project != null && !project.locked; } }
+        bool CanEdit { get { return creatorMode && project != null && !project.locked && !vrMode; } }
+
+        // ---- VR ----
+        class VrDoor
+        {
+            public DoorData door;
+            public SpriteRenderer sprite;
+            public TextMeshPro label;
+        }
+        const string PrefVrSeparation = "viewer.vrSeparation";
+        const string PrefVrFov = "viewer.vrFov";
+        static readonly object LookDown = new object();
+        bool vrMode;
+        Camera rightEye, vrBackCam;
+        GameObject vrHud, vrDoorRoot;
+        Image vrRing;
+        readonly List<VrDoor> vrDoors = new List<VrDoor>();
+        float vrSeparation = 0.5f, vrFov = 85f;
+        float vrYawOffset, roomStartYaw, vrUiTime;
+        bool vrAlign, gazeDone;
+        object gazeFocus;
+        float gazeTime;
+        CanvasGroup topGroup;
+        GameObject vrButton;
+        Image vrButtonIcon;
+        Sprite vrIcon, screenIcon, ringSprite;
+        GameObject sensitivityBlock, vrSeparationBlock, vrFovBlock, layoutTile, barLayoutIcon;
 
         // ---- scene objects ----
         Camera cam;
@@ -572,6 +606,8 @@ namespace Viewer360
         void Awake()
         {
             sensitivity = PlayerPrefs.GetFloat(PrefSensitivity, 1f);
+            vrSeparation = PlayerPrefs.GetFloat(PrefVrSeparation, 0.5f);
+            vrFov = PlayerPrefs.GetFloat(PrefVrFov, 85f);
             creatorMode = PlayerPrefs.GetInt(PrefCreatorMode, 1) == 1;
             modeAnim = creatorMode ? 1f : 0f;
 
@@ -743,14 +779,18 @@ namespace Viewer360
                 UpdateLayoutView();
             }
 
-            bool blocked = openDialog != null || transitioning || busy || layoutOpen;
+            bool blocked = openDialog != null || transitioning || busy || layoutOpen || (vrMode && GyroOn);
             if (project != null && !blocked) HandleInput();
             else dragging = false;
             if (project == null && !blocked && !pageAnimating) HandleHomeSwipe();
             else if (swipeActive) EndPageDrag(false);
 
-            cam.transform.rotation = Quaternion.Euler(pitch, yaw, 0f);
-            FadeDoorIcons();
+            if (vrMode) UpdateVr();
+            else
+            {
+                cam.transform.rotation = Quaternion.Euler(pitch, yaw, 0f);
+                FadeDoorIcons();
+            }
 
             // Mode switch indicator: follows the finger while dragging, otherwise eases to the mode.
             if (!swipeHorizontal && !pageAnimating)
@@ -802,7 +842,7 @@ namespace Viewer360
                 openDialogBox.localScale = new Vector3(s, s, 1f);
             }
 
-            foreach (Marker m in markers)
+            if (!vrMode) foreach (Marker m in markers)
             {
                 Vector3 world = transform.position + m.door.Direction.normalized * sphereRadius * 0.9f;
                 Vector3 screen = cam.WorldToScreenPoint(world);
@@ -915,6 +955,7 @@ namespace Viewer360
                 return;
             }
             if (menuOpen) { SetMenuOpen(false); return; }
+            if (vrMode) { SetVr(false); return; }
             if (mode == Mode.PlacingForwardDoor) { OnCancelPlacementPressed(); return; }
             RequestGoHome();
         }
@@ -1557,6 +1598,7 @@ namespace Viewer360
         {
             if (project == null) return;
 
+            SetVr(false);
             pendingRoom = null;
             pendingIsExisting = false;
             returnTargetRoom = null;
@@ -2221,6 +2263,8 @@ namespace Viewer360
 
             pitch = 0f;
             if (cameFrom == null) yaw = 0f; // jumping from the list starts facing forward
+            roomStartYaw = yaw;
+            vrAlign = true;
             cam.fieldOfView = defaultFov;
             hintBox.SetActive(false);
 
@@ -2255,6 +2299,230 @@ namespace Viewer360
                 yield return null;
             }
             fade.color = new Color(0f, 0f, 0f, to);
+        }
+
+        // =====================================================================
+        // VR: split screen for a phone headset, head tracking with the gyro,
+        // look at a door to go through it, look down to face the start view again.
+        // =====================================================================
+
+        bool VrAvailable
+        {
+            get
+            {
+                if (Application.isEditor) return allowVrInEditor;
+                if (!Application.isMobilePlatform) return false;
+                float dpi = Screen.dpi;
+                if (dpi <= 0f) return true;
+                float inches = Mathf.Sqrt((float)Screen.width * Screen.width + (float)Screen.height * Screen.height) / dpi;
+                return inches < vrMaxScreenInches;
+            }
+        }
+
+        bool GyroOn { get { return SystemInfo.supportsGyroscope && Input.gyro.enabled; } }
+
+        void OnVrButton()
+        {
+            if (vrMode) { SetVr(false); return; }
+            ShowConfirm("Are you sure?", "Switch to VR? Put your phone in a VR headset. Tap the screen to show the buttons.",
+                "Enter VR", AccentColor, () => SetVr(true));
+        }
+
+        void SetVr(bool on)
+        {
+            if (vrMode == on) return;
+            vrMode = on;
+            SetMenuOpen(false);
+            EnsureVrRig();
+            if (on)
+            {
+                Screen.orientation = ScreenOrientation.LandscapeLeft;
+                Screen.sleepTimeout = SleepTimeout.NeverSleep;
+                if (SystemInfo.supportsGyroscope) Input.gyro.enabled = true;
+                vrAlign = true;
+                vrUiTime = Time.unscaledTime;
+            }
+            else
+            {
+                Screen.orientation = ScreenOrientation.AutoRotation;
+                Screen.sleepTimeout = SleepTimeout.SystemSetting;
+                if (SystemInfo.supportsGyroscope) Input.gyro.enabled = false;
+                cam.rect = new Rect(0f, 0f, 1f, 1f);
+                cam.fieldOfView = defaultFov;
+                pitch = Mathf.Clamp(pitch, -89f, 89f);
+                topGroup.alpha = 1f;
+                topGroup.interactable = topGroup.blocksRaycasts = true;
+            }
+            gazeFocus = null;
+            gazeTime = 0f;
+            vrRing.fillAmount = 0f;
+            rightEye.gameObject.SetActive(on);
+            vrBackCam.gameObject.SetActive(on);
+            vrHud.SetActive(on);
+            vrDoorRoot.SetActive(on);
+            doorLayer.gameObject.SetActive(!on);
+            RebuildMarkers();
+            RefreshMenu();
+            RefreshUI();
+        }
+
+        void EnsureVrRig()
+        {
+            if (rightEye != null) return;
+
+            // Clears the whole screen to black; the two eyes draw on top of it.
+            vrBackCam = new GameObject("VR Background").AddComponent<Camera>();
+            vrBackCam.cullingMask = 0;
+            vrBackCam.clearFlags = CameraClearFlags.SolidColor;
+            vrBackCam.backgroundColor = Color.black;
+            vrBackCam.depth = cam.depth - 1f;
+            vrBackCam.gameObject.SetActive(false);
+
+            // The main camera is the left eye, this one the right eye.
+            rightEye = new GameObject("VR Right Eye").AddComponent<Camera>();
+            rightEye.CopyFrom(cam);
+            rightEye.transform.SetParent(cam.transform, false);
+            rightEye.transform.localPosition = Vector3.zero;
+            rightEye.transform.localRotation = Quaternion.identity;
+            rightEye.depth = cam.depth + 1f;
+            foreach (Camera c in new[] { vrBackCam, rightEye })
+            {
+                UniversalAdditionalCameraData data;
+                if (!c.TryGetComponent(out data)) data = c.gameObject.AddComponent<UniversalAdditionalCameraData>();
+                data.renderPostProcessing = false;
+            }
+            rightEye.gameObject.SetActive(false);
+
+            // Dot and loading ring, floating in front of the eyes so both see it.
+            var hud = new GameObject("VR Dot", typeof(RectTransform));
+            hud.transform.SetParent(cam.transform, false);
+            var canvas = hud.AddComponent<Canvas>();
+            canvas.renderMode = RenderMode.WorldSpace;
+            var hrt = (RectTransform)hud.transform;
+            hrt.sizeDelta = new Vector2(100, 100);
+            hrt.localPosition = new Vector3(0f, 0f, 2f);
+            hrt.localScale = Vector3.one * 0.002f;
+            var back = NewRect("Ring Back", hrt).gameObject.AddComponent<Image>();
+            var ring = NewRect("Ring", hrt).gameObject.AddComponent<Image>();
+            var dot = NewRect("Dot", hrt).gameObject.AddComponent<Image>();
+            foreach (Image im in new[] { back, ring, dot })
+            {
+                im.raycastTarget = false;
+                im.rectTransform.sizeDelta = new Vector2(64, 64);
+                im.sprite = ringSprite;
+            }
+            back.color = new Color(1f, 1f, 1f, 0.2f);
+            ring.color = AccentColor;
+            ring.type = Image.Type.Filled;
+            ring.fillMethod = Image.FillMethod.Radial360;
+            ring.fillOrigin = (int)Image.Origin360.Top;
+            ring.fillClockwise = true;
+            ring.fillAmount = 0f;
+            dot.sprite = circleSprite;
+            dot.rectTransform.sizeDelta = new Vector2(12, 12);
+            vrRing = ring;
+            vrHud = hud;
+            hud.SetActive(false);
+
+            vrDoorRoot = new GameObject("VR Doors");
+            vrDoorRoot.transform.SetParent(transform, false);
+            vrDoorRoot.SetActive(false);
+        }
+
+        // Door icon in the 3D scene (both eyes see it). Shows only when looked at.
+        void AddVrDoor(DoorData door, Room target)
+        {
+            Vector3 dir = door.Direction.normalized;
+            var go = new GameObject("VR Door to " + target.data.name);
+            go.transform.SetParent(vrDoorRoot.transform, false);
+            go.transform.position = transform.position + dir * sphereRadius * 0.85f;
+            go.transform.rotation = Quaternion.LookRotation(dir, Vector3.up);
+            float size = sphereRadius * 0.85f * Mathf.Tan(8f * Mathf.Deg2Rad) * 2f;
+            var sr = go.AddComponent<SpriteRenderer>();
+            sr.sprite = door.IsStairs ? stairsIcon : doorIcon;
+            go.transform.localScale = Vector3.one * size / Mathf.Max(0.01f, sr.sprite.bounds.size.y);
+            sr.color = new Color(1f, 1f, 1f, 0f);
+
+            var labelGo = new GameObject("Label", typeof(RectTransform));
+            labelGo.transform.SetParent(go.transform, false);
+            labelGo.transform.localPosition = new Vector3(0f, -sr.sprite.bounds.size.y * 0.7f, 0f);
+            var label = labelGo.AddComponent<TextMeshPro>();
+            if (strongFont != null) label.font = strongFont;
+            label.text = target.data.name;
+            label.fontSize = 2.4f;
+            label.alignment = TextAlignmentOptions.Center;
+            label.textWrappingMode = TextWrappingModes.NoWrap;
+            label.rectTransform.sizeDelta = new Vector2(8f, 1f);
+            label.alpha = 0f;
+            vrDoors.Add(new VrDoor { door = door, sprite = sr, label = label });
+        }
+
+        // Heading (degrees around the vertical) the view faces; looking straight down or up uses the top of the head.
+        static float Heading(Quaternion q)
+        {
+            Vector3 f = q * Vector3.forward;
+            if (f.y < -0.7f) f = q * Vector3.up;
+            else if (f.y > 0.7f) f = -(q * Vector3.up);
+            return Mathf.Atan2(f.x, f.z) * Mathf.Rad2Deg;
+        }
+
+        void UpdateVr()
+        {
+            float now = Time.unscaledTime;
+            float dt = Time.unscaledDeltaTime;
+
+            // Head tracking (phone held sideways, home button on the right).
+            if (GyroOn)
+            {
+                Quaternion raw = Quaternion.Euler(90f, 90f, 0f) * (Input.gyro.attitude * new Quaternion(0f, 0f, 1f, 0f));
+                if (vrAlign) { vrYawOffset = yaw - Heading(raw); vrAlign = false; }
+                Quaternion rot = Quaternion.Euler(0f, vrYawOffset, 0f) * raw;
+                cam.transform.rotation = rot;
+                yaw = Heading(rot);
+                pitch = Mathf.DeltaAngle(0f, rot.eulerAngles.x);
+            }
+            else
+            {
+                vrAlign = false;
+                cam.transform.rotation = Quaternion.Euler(pitch, yaw, 0f);
+            }
+
+            // Two views side by side; the slider moves them apart or together.
+            float w = Mathf.Min(vrSeparation, 1f - vrSeparation);
+            cam.rect = new Rect(0.5f - vrSeparation * 0.5f - w * 0.5f, 0f, w, 1f);
+            rightEye.rect = new Rect(0.5f + vrSeparation * 0.5f - w * 0.5f, 0f, w, 1f);
+            cam.fieldOfView = rightEye.fieldOfView = vrFov;
+
+            // Buttons show on a tap and hide again after 2 seconds.
+            if (Input.touchCount > 0 || Input.GetMouseButton(0) || openDialog != null) vrUiTime = now;
+            bool showUi = now - vrUiTime < 2f;
+            topGroup.alpha = Mathf.MoveTowards(topGroup.alpha, showUi ? 1f : 0f, dt * 6f);
+            topGroup.interactable = topGroup.blocksRaycasts = showUi;
+            if (!showUi && menuOpen) SetMenuOpen(false);
+
+            // Gaze: doors fade in near the dot; holding still fills the ring.
+            Vector3 fwd = cam.transform.forward;
+            bool canGaze = mode == Mode.Viewing && !transitioning && openDialog == null && !menuOpen;
+            DoorData looked = null;
+            float best = 7f;
+            foreach (VrDoor d in vrDoors)
+            {
+                float angle = Vector3.Angle(fwd, d.door.Direction);
+                float a = Mathf.Clamp01(Mathf.InverseLerp(vrDoorShowAngle, vrDoorShowAngle * 0.4f, angle));
+                d.sprite.color = new Color(1f, 1f, 1f, a);
+                d.label.alpha = a;
+                if (angle < best) { best = angle; looked = d.door; }
+            }
+            object focus = !canGaze ? null : looked != null ? looked : fwd.y < -0.9f ? LookDown : null;
+            if (focus != gazeFocus) { gazeFocus = focus; gazeTime = 0f; gazeDone = false; }
+            if (focus != null && !gazeDone) gazeTime += dt;
+            vrRing.fillAmount = focus != null && !gazeDone ? Mathf.Clamp01(gazeTime / Mathf.Max(0.1f, vrGazeSeconds)) : 0f;
+            if (focus != null && !gazeDone && gazeTime >= vrGazeSeconds)
+            {
+                gazeDone = true;
+                if (looked != null) GoThroughDoor(looked);
+                else { yaw = roomStartYaw; vrAlign = true; }
+            }
         }
 
         // =====================================================================
@@ -2506,6 +2774,11 @@ namespace Viewer360
             addButton.SetActive(CanEdit);
             barExportIcon.SetActive(CanEdit);
             barAddIcon.SetActive(CanEdit);
+            layoutTile.SetActive(!vrMode);
+            barLayoutIcon.SetActive(!vrMode);
+            sensitivityBlock.SetActive(!vrMode);
+            vrSeparationBlock.SetActive(vrMode);
+            vrFovBlock.SetActive(vrMode);
             addButton.GetComponent<Button>().interactable = mode == Mode.Viewing;
             RefreshRoomList();
         }
@@ -2523,6 +2796,8 @@ namespace Viewer360
         {
             foreach (Marker m in markers) Destroy(m.rect.gameObject);
             markers.Clear();
+            foreach (VrDoor d in vrDoors) Destroy(d.sprite.gameObject);
+            vrDoors.Clear();
         }
 
         void RebuildMarkers()
@@ -2565,6 +2840,7 @@ namespace Viewer360
                 var group = rt.gameObject.AddComponent<CanvasGroup>();
                 group.alpha = IsPC ? 0f : 1f;
                 markers.Add(new Marker { door = door, rect = rt, button = button, group = group });
+                if (vrMode) AddVrDoor(door, target);
             }
         }
 
@@ -3456,6 +3732,12 @@ namespace Viewer360
             sunImage.rectTransform.anchoredPosition = new Vector2(-20, 0);
             moonImage.rectTransform.anchoredPosition = new Vector2(20, 0);
             dayNightButton = dn.gameObject;
+            topGroup = topBar.gameObject.AddComponent<CanvasGroup>();
+
+            var vr = MakeIconButton(topBar, vrIcon, 112f, OnVrButton);
+            vr.GetComponent<Image>().color = SurfaceColor;
+            vrButtonIcon = vr.transform.Find("Icon").GetComponent<Image>();
+            vrButton = vr.gameObject;
 
             var menuBtn = MakeIconButton(topBar, menuIcon, 112f, () => SetMenuOpen(!menuOpen));
             menuBtn.GetComponent<Image>().color = SurfaceColor;
@@ -3590,7 +3872,7 @@ namespace Viewer360
             navHlg.childForceExpandHeight = true;
             MakeTileButton(navRow, homeIcon, "Home", () => { SetMenuOpen(false); RequestGoHome(); });
             menuExportButton = MakeTileButton(navRow, exportIcon, "Export", OnViewerExportPressed).gameObject;
-            MakeTileButton(navRow, layoutIcon, "Layout", OpenLayout);
+            layoutTile = MakeTileButton(navRow, layoutIcon, "Layout", OpenLayout).gameObject;
 
             var add = MakePillButton(headerFull, "+  Add room", AccentColor, 104f, OnAddRoomPressed);
             add.gameObject.AddComponent<LayoutElement>().preferredHeight = 104;
@@ -3620,7 +3902,7 @@ namespace Viewer360
             barHlg.childForceExpandHeight = false;
             MakeBarIcon(bar, homeIcon);
             barExportIcon = MakeBarIcon(bar, exportIcon);
-            MakeBarIcon(bar, layoutIcon);
+            barLayoutIcon = MakeBarIcon(bar, layoutIcon);
             barAddIcon = MakeBarIcon(bar, plusIcon);
 
             // ^ button on the bottom edge of the open section
@@ -3651,6 +3933,7 @@ namespace Viewer360
         {
             float h = 130f + 18f + 110f;
             if (CanEdit) h += 104f + 18f;
+            if (vrMode) h += 110f + 18f; // two VR sliders replace the sensitivity one
             return h;
         }
 
@@ -3747,10 +4030,32 @@ namespace Viewer360
 
         void BuildSensitivity(RectTransform parent)
         {
-            var block = NewRect("Sensitivity", parent);
-            block.gameObject.AddComponent<LayoutElement>().preferredHeight = 110;
+            sensitivitySlider = MakeSlider(parent, "Look sensitivity", 0.3f, 2.5f, sensitivity, v =>
+            {
+                sensitivity = v;
+                PlayerPrefs.SetFloat(PrefSensitivity, v);
+            }, out sensitivityBlock);
+            MakeSlider(parent, "VR: distance between the two views", 0.3f, 0.7f, vrSeparation, v =>
+            {
+                vrSeparation = v;
+                PlayerPrefs.SetFloat(PrefVrSeparation, v);
+            }, out vrSeparationBlock);
+            MakeSlider(parent, "VR: field of view", 50f, 110f, vrFov, v =>
+            {
+                vrFov = v;
+                PlayerPrefs.SetFloat(PrefVrFov, v);
+            }, out vrFovBlock);
+            vrSeparationBlock.SetActive(false);
+            vrFovBlock.SetActive(false);
+        }
 
-            var label = NewText(block, "Look sensitivity", 28, TextAlignmentOptions.TopLeft);
+        Slider MakeSlider(RectTransform parent, string title, float min, float max, float value, UnityAction<float> onChange, out GameObject blockObject)
+        {
+            var block = NewRect(title, parent);
+            block.gameObject.AddComponent<LayoutElement>().preferredHeight = 110;
+            blockObject = block.gameObject;
+
+            var label = NewText(block, title, 28, TextAlignmentOptions.TopLeft);
             label.color = MutedTextColor;
             label.raycastTarget = false;
             var lrt = label.rectTransform;
@@ -3800,19 +4105,16 @@ namespace Viewer360
             handleImg.preserveAspect = true;
             handleImg.color = Color.white;
 
-            sensitivitySlider = sliderRt.gameObject.AddComponent<Slider>();
-            sensitivitySlider.fillRect = fill;
-            sensitivitySlider.handleRect = handle;
-            sensitivitySlider.targetGraphic = handleImg;
-            sensitivitySlider.direction = Slider.Direction.LeftToRight;
-            sensitivitySlider.minValue = 0.3f;
-            sensitivitySlider.maxValue = 2.5f;
-            sensitivitySlider.SetValueWithoutNotify(sensitivity);
-            sensitivitySlider.onValueChanged.AddListener(v =>
-            {
-                sensitivity = v;
-                PlayerPrefs.SetFloat(PrefSensitivity, v);
-            });
+            var slider = sliderRt.gameObject.AddComponent<Slider>();
+            slider.fillRect = fill;
+            slider.handleRect = handle;
+            slider.targetGraphic = handleImg;
+            slider.direction = Slider.Direction.LeftToRight;
+            slider.minValue = min;
+            slider.maxValue = max;
+            slider.SetValueWithoutNotify(value);
+            slider.onValueChanged.AddListener(onChange);
+            return slider;
         }
 
         // Called when the canvas size changes (rotation, split screen, different devices).
@@ -4032,6 +4334,14 @@ namespace Viewer360
             disconnectIcon = MakeSprite(Rasterize(128, SdDisconnect, false), 0f);
             binIcon = MakeSprite(Rasterize(128, SdBin, false), 0f);
             sunIcon = MakeSprite(Rasterize(128, SdSun, false), 0f);
+            Vector2 mid = new Vector2(0.5f, 0.5f);
+            vrIcon = MakeSprite(Rasterize(128, p => Mathf.Max(
+                SdBox(p, mid, new Vector2(0.38f, 0.2f), 0.09f),
+                -SdCircle(p, new Vector2(0.5f, 0.3f), 0.1f),
+                -SdCircle(p, new Vector2(0.33f, 0.53f), 0.085f),
+                -SdCircle(p, new Vector2(0.67f, 0.53f), 0.085f)), false), 0f);
+            screenIcon = MakeSprite(Rasterize(128, p => Mathf.Abs(SdBox(p, mid, new Vector2(0.36f, 0.22f), 0.05f)) - 0.035f, false), 0f);
+            ringSprite = MakeSprite(Rasterize(128, p => Mathf.Abs(SdCircle(p, mid, 0.42f)) - 0.07f, false), 0f);
             moonIcon = MakeSprite(Rasterize(128, p =>
                 Mathf.Max(SdCircle(p, new Vector2(0.5f, 0.5f), 0.34f), -SdCircle(p, new Vector2(0.66f, 0.62f), 0.29f)), false), 0f);
             closeIcon = MakeSprite(Rasterize(128, p =>
@@ -4545,6 +4855,7 @@ namespace Viewer360
 
         void OpenLayout()
         {
+            if (vrMode) return;
             if (project == null || mode != Mode.Viewing || transitioning || busy || layoutOpen) return;
             SetMenuOpen(false);
             layoutFloorId = currentRoom != null ? currentRoom.data.floorId : project.floors[0].id;
@@ -5595,6 +5906,8 @@ namespace Viewer360
             bool viewing = mode == Mode.Viewing;
             bool anyNight = project != null && rooms.Exists(r => !string.IsNullOrEmpty(r.data.nightImageFile));
             dayNightButton.SetActive(viewing && anyNight);
+            vrButton.SetActive(viewing && project != null && currentRoom != null && VrAvailable);
+            vrButtonIcon.sprite = vrMode ? screenIcon : vrIcon;
             sunImage.color = new Color(1, 1, 1, nightMode ? 0.35f : 1f);
             moonImage.color = new Color(1, 1, 1, nightMode ? 1f : 0.35f);
         }
