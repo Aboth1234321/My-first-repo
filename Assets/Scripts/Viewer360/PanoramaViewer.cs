@@ -345,6 +345,20 @@ namespace Viewer360
         [SerializeField] Shader sphereShader;
         [SerializeField] float sphereRadius = 10f;
         [SerializeField] int maxTextureSize = 8192;
+        [Tooltip("Phones and tablets: biggest 360 photo size. Smaller saves memory and battery.")]
+        [SerializeField] int mobileMaxTextureSize = 4096;
+
+        [Header("Performance")]
+        [Tooltip("Highest frames per second.")]
+        [SerializeField, Range(30, 120)] int maxFps = 60;
+        [Tooltip("Frames per second when nothing is moving. Saves battery.")]
+        [SerializeField, Range(5, 60)] int idleFps = 20;
+        [Tooltip("Seconds without touches or movement before slowing down.")]
+        [SerializeField] float idleAfterSeconds = 1.5f;
+
+        [Header("PC")]
+        [Tooltip("PC only: size of buttons and text (1 = same as phones).")]
+        [SerializeField, Range(0.5f, 1f)] float pcUiScale = 0.75f;
 
         [Header("Look")]
         [SerializeField] float minFov = 30f;
@@ -456,7 +470,11 @@ namespace Viewer360
         TMP_FontAsset regularFont, strongFont;
 
         CanvasScaler scaler;
-        GraphicRaycaster raycaster;
+        GraphicRaycaster raycaster, doorRaycaster;
+        bool keepAwake;
+        float lastActiveTime;
+        Vector3 lastMousePos;
+        readonly List<KeyValuePair<TMP_InputField, TextMeshProUGUI>> rtlInputs = new List<KeyValuePair<TMP_InputField, TextMeshProUGUI>>();
         RectTransform canvasRoot;
         readonly List<RectTransform> safeAreas = new List<RectTransform>();
         Rect appliedSafeArea;
@@ -575,6 +593,10 @@ namespace Viewer360
             arabic = PlayerPrefs.GetInt(PrefArabic, 0) == 1;
             modeAnim = creatorMode ? 1f : 0f;
 
+            QualitySettings.vSyncCount = 0;
+            Application.targetFrameRate = maxFps;
+            lastActiveTime = Time.unscaledTime;
+
             LoadFonts();
             CreateArt();
             SetupCamera();
@@ -644,7 +666,16 @@ namespace Viewer360
             cam.backgroundColor = Color.black;
 
             var urpData = cam.GetComponent<UniversalAdditionalCameraData>();
-            if (urpData != null) urpData.renderPostProcessing = false;
+            cam.allowHDR = false;
+            cam.allowMSAA = false;
+            if (urpData != null)
+            {
+                urpData.renderPostProcessing = false;
+                urpData.renderShadows = false;
+                urpData.antialiasing = AntialiasingMode.None;
+                urpData.requiresDepthTexture = false;
+                urpData.requiresColorTexture = false;
+            }
         }
 
         void CreateSphere()
@@ -723,7 +754,9 @@ namespace Viewer360
         {
             bool landscape = Screen.width > Screen.height;
             Vector2 reference = landscape ? new Vector2(1920, 1080) : new Vector2(1080, 1920);
+            if (IsPC) reference /= Mathf.Clamp(pcUiScale, 0.5f, 1f);
             if (scaler.referenceResolution != reference) scaler.referenceResolution = reference;
+            keepAwake = false;
 
             UpdateSafeArea();
 
@@ -757,6 +790,7 @@ namespace Viewer360
                 float target = creatorMode ? 1f : 0f;
                 if (!Mathf.Approximately(modeAnim, target))
                 {
+                    keepAwake = true;
                     modeAnim = Mathf.MoveTowards(modeAnim, target, Time.unscaledDeltaTime * 6f);
                     ApplyModeVisuals();
                 }
@@ -771,6 +805,19 @@ namespace Viewer360
             }
         }
 
+        void UpdateFrameRate()
+        {
+            Vector3 mouse = Input.mousePosition;
+            bool input = Input.anyKey || Input.touchCount > 0 || Input.mouseScrollDelta.sqrMagnitude > 0f ||
+                         (IsPC && (mouse - lastMousePos).sqrMagnitude > 0.5f);
+            lastMousePos = mouse;
+            bool moving = keepAwake || transitioning || busy || pageAnimating || swipeActive || dragging || vrMode || GyroOn ||
+                          Typing() || (layoutOpen && (bobbing.Count > 0 || layoutPanAnimating || layoutPressing));
+            if (input || moving) lastActiveTime = Time.unscaledTime;
+            int want = Time.unscaledTime - lastActiveTime < idleAfterSeconds ? maxFps : Mathf.Min(idleFps, maxFps);
+            if (Application.targetFrameRate != want) Application.targetFrameRate = want;
+        }
+
         void FadeDoorIcons()
         {
             bool looking = dragging || !Mathf.Approximately(yaw, lastYaw) || !Mathf.Approximately(pitch, lastPitch) ||
@@ -781,6 +828,8 @@ namespace Viewer360
             if (looking || mode != Mode.Viewing) lastLookTime = Time.unscaledTime;
             if (IsPC) { doorGroup.alpha = 1f; return; }
             float target = Time.unscaledTime - lastLookTime < doorVisibleSeconds ? 1f : doorStillAlpha;
+            if (Mathf.Approximately(doorGroup.alpha, target)) return;
+            keepAwake = true;
             float speed = target > doorGroup.alpha ? doorFadeInSpeed : doorFadeOutSpeed;
             doorGroup.alpha = Mathf.MoveTowards(doorGroup.alpha, target, Time.unscaledDeltaTime * speed);
         }
@@ -817,9 +866,14 @@ namespace Viewer360
                     float px = doorIconSize * 0.7f * Screen.width / Mathf.Max(1f, canvasRoot.rect.width);
                     want = Vector2.Distance(Input.mousePosition, screen) < px ? 1f : doorIdleVisibility / 100f;
                 }
+                if (Mathf.Approximately(m.group.alpha, want)) continue;
+                keepAwake = true;
                 float sp = want > m.group.alpha ? doorFadeInSpeed : doorFadeOutSpeed * 2f;
                 m.group.alpha = Mathf.MoveTowards(m.group.alpha, want, Time.unscaledDeltaTime * sp);
             }
+
+            UpdateRtlInputs();
+            UpdateFrameRate();
         }
 
         bool Typing()
@@ -845,6 +899,8 @@ namespace Viewer360
             {
                 if (ctrl && Key(KeyCode.N)) ShowNewProjectDialog();
                 else if (ctrl && Key(KeyCode.I)) OnImportPressed();
+                else if (Key(KeyCode.RightArrow)) SwitchModeAnimated(true);
+                else if (Key(KeyCode.LeftArrow)) SwitchModeAnimated(false);
                 return;
             }
 
@@ -903,7 +959,11 @@ namespace Viewer360
                 if (mode == Mode.Viewing) DiscardPendingRoom();
                 return;
             }
-            if (project == null) return;
+            if (project == null)
+            {
+                if (IsPC) ShowConfirm("Exit app?", "Do you want to close " + AppTitle + "?", "Exit", DangerColor, QuitApp);
+                return;
+            }
             if (layoutOpen)
             {
                 if (layoutDeleteMode || layoutLinkMode != null || layoutSelected != null) CancelLayoutMode();
@@ -914,6 +974,15 @@ namespace Viewer360
             if (vrMode) { SetVr(false); return; }
             if (mode == Mode.PlacingForwardDoor) { OnCancelPlacementPressed(); return; }
             RequestGoHome();
+        }
+
+        static void QuitApp()
+        {
+#if UNITY_EDITOR
+            UnityEditor.EditorApplication.isPlaying = false;
+#else
+            Application.Quit();
+#endif
         }
 
         void HandleInput()
@@ -1128,6 +1197,8 @@ namespace Viewer360
             var data = new PointerEventData(EventSystem.current) { position = screenPos };
             raycastResults.Clear();
             raycaster.Raycast(data, raycastResults);
+            if (raycastResults.Count == 0 && doorRaycaster != null && doorRaycaster.isActiveAndEnabled)
+                doorRaycaster.Raycast(data, raycastResults);
             return raycastResults.Count > 0;
         }
 
@@ -1163,12 +1234,6 @@ namespace Viewer360
             viewerRoot.SetActive(false);
             LayoutPages();
             RefreshProjectList();
-            ShowTutorial("home",
-                new Tip(T("Welcome to {0}. Make 360° tours of your interiors and share them with your clients.", AppTitle), null),
-                new Tip("Swipe left or right, or use the switch at the bottom, to change between Creator and Client.", () => homeSwitch),
-                new Tip("Creator: tap <b>+ New project</b> to start. Client: tap <b>Import</b> to open a .pano file you received.",
-                    () => homePages[creatorMode ? 1 : 0].actions),
-                new Tip("Tap the globe at the top right to switch between English and Arabic.", () => homeLang));
         }
 
         void RefreshProjectList()
@@ -2935,12 +3000,12 @@ go(P.start,false);
             catch {  }
         }
 
-        static Texture2D LoadTexture(string path, int maxSize)
+        static Texture2D LoadTexture(string path, int maxSize, bool readable = true)
         {
             if (string.IsNullOrEmpty(path) || !File.Exists(path)) return null;
             byte[] bytes = File.ReadAllBytes(path);
             var tex = new Texture2D(2, 2, TextureFormat.RGBA32, true);
-            if (!tex.LoadImage(bytes))
+            if (!tex.LoadImage(bytes, false))
             {
                 Destroy(tex);
                 return null;
@@ -2953,6 +3018,7 @@ go(P.start,false);
                 Destroy(tex);
                 tex = small;
             }
+            if (!readable) tex.Apply(false, true);
 
             tex.wrapModeU = TextureWrapMode.Repeat;
             tex.wrapModeV = TextureWrapMode.Clamp;
@@ -3019,7 +3085,10 @@ go(P.start,false);
         {
             float target = menuOpen ? 1f : 0f;
             if (!Mathf.Approximately(menuOpenAnim, target))
+            {
+                keepAwake = true;
                 menuOpenAnim = Mathf.MoveTowards(menuOpenAnim, target, Time.unscaledDeltaTime / 0.18f);
+            }
 
             if (menuPanel.activeSelf)
             {
@@ -3035,10 +3104,12 @@ go(P.start,false);
             float targetWidth = menuExpanded ? ExpandedMenuWidth() : CompactMenuWidth();
             if (Mathf.Abs(menuWidth - targetWidth) > 0.5f)
             {
+                keepAwake = true;
                 menuWidth = Mathf.Lerp(menuWidth, targetWidth, 1f - Mathf.Exp(-Time.unscaledDeltaTime * 16f));
                 if (Mathf.Abs(menuWidth - targetWidth) <= 0.5f) menuWidth = targetWidth;
             }
-            menuPanelRect.offsetMin = new Vector2(-30f - menuWidth, menuPanelRect.offsetMin.y);
+            var menuMin = new Vector2(-30f - menuWidth, menuPanelRect.offsetMin.y);
+            if (menuPanelRect.offsetMin != menuMin) menuPanelRect.offsetMin = menuMin;
         }
 
         float SafeWidth()
@@ -4117,7 +4188,46 @@ go(P.start,false);
             input.caretColor = AccentColor;
             input.selectionColor = new Color(AccentColor.r, AccentColor.g, AccentColor.b, 0.45f);
             input.text = initial ?? "";
+
+            var shown = NewText(area, "", 40, TextAlignmentOptions.MidlineRight);
+            liveTexts.Remove(shown);
+            shown.textWrappingMode = TextWrappingModes.NoWrap;
+            shown.overflowMode = TextOverflowModes.Overflow;
+            shown.raycastTarget = false;
+            Stretch(shown.rectTransform);
+            shown.gameObject.SetActive(false);
+            rtlInputs.Add(new KeyValuePair<TMP_InputField, TextMeshProUGUI>(input, shown));
             return input;
+        }
+
+        void UpdateRtlInputs()
+        {
+            for (int i = rtlInputs.Count - 1; i >= 0; i--)
+            {
+                TMP_InputField input = rtlInputs[i].Key;
+                TextMeshProUGUI shown = rtlInputs[i].Value;
+                if (input == null || shown == null) { rtlInputs.RemoveAt(i); continue; }
+                if (!input.gameObject.activeInHierarchy) continue;
+
+                string raw = input.text ?? "";
+                bool rtl = HasArabic(raw);
+                if (shown.gameObject.activeSelf != rtl) shown.gameObject.SetActive(rtl);
+                Color c = input.textComponent.color;
+                float alpha = rtl ? 0f : TextColor.a;
+                if (!Mathf.Approximately(c.a, alpha)) { c.a = alpha; input.textComponent.color = c; }
+                Color caret = input.caretColor;
+                float caretAlpha = rtl ? 0f : 1f;
+                if (!Mathf.Approximately(caret.a, caretAlpha)) { caret.a = caretAlpha; input.caretColor = caret; }
+                Color sel = input.selectionColor;
+                float selAlpha = rtl ? 0f : 0.45f;
+                if (!Mathf.Approximately(sel.a, selAlpha)) { sel.a = selAlpha; input.selectionColor = sel; }
+                if (!rtl) continue;
+
+                bool blinkOn = input.isFocused && Mathf.Repeat(Time.unscaledTime, 1f) < 0.55f;
+                if (input.isFocused) keepAwake = true;
+                string want = raw + (input.isFocused ? (blinkOn ? "|" : "\u200F ") : "");
+                if (shown.text != want) shown.text = want;
+            }
         }
 
         void BuildUI()
@@ -4312,6 +4422,8 @@ go(P.start,false);
 
             doorLayer = NewRect("Doors", root);
             Stretch(doorLayer);
+            doorLayer.gameObject.AddComponent<Canvas>();
+            doorRaycaster = doorLayer.gameObject.AddComponent<GraphicRaycaster>();
             doorGroup = doorLayer.gameObject.AddComponent<CanvasGroup>();
 
             var safe = NewSafeArea("Viewer Safe Area", root);
@@ -4614,16 +4726,25 @@ go(P.start,false);
             else if (y < -PullToOpen) SetHeaderOpen(true);
         }
 
+        float headerApplied = -1f, headerAppliedContent = -1f;
+
         void AnimateHeader()
         {
             float target = headerOpen ? 1f : 0f;
             if (!Mathf.Approximately(headerAnim, target))
+            {
+                keepAwake = true;
                 headerAnim = Mathf.MoveTowards(headerAnim, target, Time.unscaledDeltaTime / 0.2f);
+            }
+            float content = HeaderContentHeight();
+            if (headerAnim == headerApplied && content == headerAppliedContent) return;
+            headerApplied = headerAnim;
+            headerAppliedContent = content;
             float e = headerAnim * headerAnim * (3f - 2f * headerAnim);
 
             float hh = Mathf.Lerp(HeaderBarHeight, HeaderOpenHeight(), e);
             headerLayout.preferredHeight = headerLayout.minHeight = hh;
-            headerFull.sizeDelta = new Vector2(0, HeaderContentHeight());
+            headerFull.sizeDelta = new Vector2(0, content);
             headerFull.localScale = new Vector3(1f, Mathf.Max(0.001f, e), 1f);
             headerFullGroup.alpha = e;
             headerFullGroup.blocksRaycasts = headerFullGroup.interactable = e > 0.95f;
@@ -4863,6 +4984,9 @@ go(P.start,false);
             "Project exported.", "تم تصدير المشروع.",
             "Export cancelled.", "تم إلغاء التصدير.",
             "Save changes?", "حفظ التغييرات؟",
+            "Exit app?", "الخروج من التطبيق؟",
+            "Do you want to close {0}?", "هل تريد إغلاق {0}؟",
+            "Exit", "خروج",
             "You have unsaved changes in \"{0}\".", "لديك تغييرات غير محفوظة في \"{0}\".",
             "Discard", "تجاهل",
             "Save", "حفظ",
@@ -6276,11 +6400,13 @@ go(P.start,false);
 
         void UpdateLayoutView()
         {
-            layoutWorld.localScale = new Vector3(layoutZoom, layoutZoom, 1f);
-            layoutWorld.anchoredPosition = layoutPan;
+            var zoomScale = new Vector3(layoutZoom, layoutZoom, 1f);
+            if (layoutWorld.localScale != zoomScale) layoutWorld.localScale = zoomScale;
+            if (layoutWorld.anchoredPosition != layoutPan) layoutWorld.anchoredPosition = layoutPan;
             Vector2 size = ((RectTransform)layoutRoot.transform).rect.size;
             float tile = GridTile * layoutZoom;
-            layoutGrid.uvRect = new Rect((-size.x / 2f - layoutPan.x) / tile, (-size.y / 2f - layoutPan.y) / tile, size.x / tile, size.y / tile);
+            var uv = new Rect((-size.x / 2f - layoutPan.x) / tile, (-size.y / 2f - layoutPan.y) / tile, size.x / tile, size.y / tile);
+            if (layoutGrid.uvRect != uv) layoutGrid.uvRect = uv;
 
             if (layoutPanAnimating)
             {
@@ -6720,7 +6846,8 @@ go(P.start,false);
         Texture2D LoadRoomPhoto(Room r)
         {
             string path = ProjectStore.FileOf(project, ActivePhotoFile(r));
-            return path != null ? LoadTexture(path, Mathf.Min(maxTextureSize, SystemInfo.maxTextureSize)) : null;
+            int max = Mathf.Min(IsPC ? maxTextureSize : Mathf.Min(maxTextureSize, mobileMaxTextureSize), SystemInfo.maxTextureSize);
+            return path != null ? LoadTexture(path, max, false) : null;
         }
 
         void ShowPhoto(Texture2D tex)
