@@ -313,7 +313,7 @@ namespace Viewer360
 
         static string OnlyFileName(string f) { return string.IsNullOrEmpty(f) ? f : Path.GetFileName(f); }
 
-        static string SafeFileName(string name)
+        public static string SafeFileName(string name)
         {
             var chars = (name ?? "").Trim().ToCharArray();
             var invalid = Path.GetInvalidFileNameChars();
@@ -1373,7 +1373,7 @@ namespace Viewer360
                     else ShowHint("Could not open that image. Try a JPG or PNG.", 4f);
                 })));
             }
-            actions.Add(new SheetAction("Export", AccentColor, () => StartCoroutine(ExportRoutine(p))));
+            actions.Add(new SheetAction("Export", AccentColor, () => ChooseExport(p)));
             actions.Add(new SheetAction("Delete", DangerColor, () =>
                 ShowConfirm("Delete project?", "\"" + p.name + "\" and all its rooms will be removed from this device. This cannot be undone.", "Delete", DangerColor, () =>
                 {
@@ -1571,6 +1571,272 @@ namespace Viewer360
         }
 
         // =====================================================================
+        // Export choice: project file or a single web page (no VR, no Layout).
+        // =====================================================================
+
+        void ChooseExport(ProjectData p)
+        {
+            ShowActionSheet("Export",
+                new SheetAction("Project file (.pano)", AccentColor, () => { CloseDialog(); StartCoroutine(ExportRoutine(p)); }),
+                new SheetAction("Web page (.html)", NeutralColor, () =>
+                    ShowActionSheet("Web page quality",
+                        new SheetAction("Max (original photos)", NeutralColor, () => { CloseDialog(); StartCoroutine(HtmlExportRoutine(p, 0)); }),
+                        new SheetAction("High (4096 px)", AccentColor, () => { CloseDialog(); StartCoroutine(HtmlExportRoutine(p, 4096)); }),
+                        new SheetAction("Light (2048 px, small file)", NeutralColor, () => { CloseDialog(); StartCoroutine(HtmlExportRoutine(p, 2048)); }))));
+        }
+
+        const string HtmlHead = @"<!DOCTYPE html>
+<html lang='__LANG__'><head><meta charset='utf-8'>
+<meta name='viewport' content='width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no'>
+<title>__TITLE__</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#000;font-family:system-ui,-apple-system,'Segoe UI',Roboto,Arial,sans-serif;color:#F1F5F9;touch-action:none;user-select:none;-webkit-user-select:none}
+canvas{position:fixed;left:0;top:0;width:100%;height:100%;display:block;cursor:grab}
+#doors{position:fixed;left:0;top:0;right:0;bottom:0;pointer-events:none;overflow:hidden}
+.door{position:absolute;width:60px;height:60px;margin:-30px 0 0 -30px;pointer-events:auto;cursor:pointer;transition:transform .15s}
+.door:hover{transform:scale(1.12)}
+.door svg{width:60px;height:60px;filter:drop-shadow(0 2px 4px rgba(0,0,0,.6))}
+.door span{position:absolute;top:62px;left:50%;transform:translateX(-50%);white-space:nowrap;background:rgba(10,18,33,.72);padding:5px 12px;border-radius:99px;font-size:13px;font-weight:600}
+#top{position:fixed;top:16px;right:16px;display:flex;gap:10px;z-index:3}
+.btn{width:52px;height:52px;border-radius:50%;background:rgba(17,24,39,.96);border:0;color:#F1F5F9;display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:22px;padding:0}
+#menu{position:fixed;top:80px;right:16px;width:320px;max-width:calc(100vw - 32px);max-height:calc(100vh - 100px);overflow:auto;background:rgba(17,24,39,.96);border-radius:22px;padding:14px;box-sizing:border-box;display:none;z-index:3}
+#menu.open{display:block}
+#menu h2{margin:4px 6px 10px;font-size:18px;text-align:center}
+#menu h3{margin:14px 8px 6px;font-size:12px;letter-spacing:2px;color:#94A3B8;text-transform:uppercase}
+.room{display:block;width:100%;text-align:start;background:#1E293B;border:0;color:#F1F5F9;padding:12px 14px;border-radius:14px;margin:6px 0;font-size:15px;cursor:pointer;font-family:inherit}
+.room.cur{background:#3B82F6}
+#fade{position:fixed;left:0;top:0;right:0;bottom:0;background:#000;opacity:1;transition:opacity .25s;pointer-events:none;z-index:2}
+</style></head><body>
+<canvas id='c'></canvas><div id='doors'></div><div id='fade'></div>
+<div id='top'><button class='btn' id='nb'></button><button class='btn' id='mb'>&#9776;</button></div>
+<div id='menu'></div>
+<script>
+var IMG=[
+";
+        const string HtmlTail = @"
+(function(){
+var cv=document.getElementById('c'),gl=cv.getContext('webgl')||cv.getContext('experimental-webgl');
+var doorsEl=document.getElementById('doors'),fadeEl=document.getElementById('fade'),menu=document.getElementById('menu'),nb=document.getElementById('nb');
+var yaw=0,pitch=0,fov=70,night=false,cur=null,busy=false,markers=[],tex=null,cache={};
+var R=Math.PI/180;
+function sh(type,src){var s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);return s;}
+var pr=gl.createProgram();
+gl.attachShader(pr,sh(gl.VERTEX_SHADER,'attribute vec2 p;varying vec2 v;void main(){v=p;gl_Position=vec4(p,0.0,1.0);}'));
+gl.attachShader(pr,sh(gl.FRAGMENT_SHADER,'#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n'+
+'varying vec2 v;uniform sampler2D t;uniform float yw,pt,th,asp;'+
+'void main(){vec3 d=normalize(vec3(v.x*th*asp,v.y*th,1.0));'+
+'float y1=d.y*cos(pt)-d.z*sin(pt);float z1=d.y*sin(pt)+d.z*cos(pt);'+
+'float x2=d.x*cos(yw)+z1*sin(yw);float z2=-d.x*sin(yw)+z1*cos(yw);'+
+'float u=atan(x2,z2)/6.2831853+0.5;float w=acos(clamp(y1,-1.0,1.0))/3.1415927;'+
+'gl_FragColor=texture2D(t,vec2(u,w));}'));
+gl.linkProgram(pr);gl.useProgram(pr);
+var buf=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buf);
+gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,-1,1,1,-1,1,1]),gl.STATIC_DRAW);
+var loc=gl.getAttribLocation(pr,'p');gl.enableVertexAttribArray(loc);gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
+var uY=gl.getUniformLocation(pr,'yw'),uP=gl.getUniformLocation(pr,'pt'),uT=gl.getUniformLocation(pr,'th'),uA=gl.getUniformLocation(pr,'asp');
+var maxTex=gl.getParameter(gl.MAX_TEXTURE_SIZE);
+function room(id){for(var i=0;i<P.rooms.length;i++)if(P.rooms[i].id===id)return P.rooms[i];return null;}
+function imgOf(r){return night&&r.night>=0?r.night:r.img;}
+function upload(img){
+ var src=img;
+ if(img.width>maxTex||img.height>maxTex){var k=Math.min(maxTex/img.width,maxTex/img.height);var c2=document.createElement('canvas');c2.width=Math.floor(img.width*k);c2.height=Math.floor(img.height*k);c2.getContext('2d').drawImage(img,0,0,c2.width,c2.height);src=c2;}
+ if(!tex)tex=gl.createTexture();
+ gl.bindTexture(gl.TEXTURE_2D,tex);
+ gl.texImage2D(gl.TEXTURE_2D,0,gl.RGB,gl.RGB,gl.UNSIGNED_BYTE,src);
+ gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+ gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+}
+function load(i,done){if(cache[i]){done(cache[i]);return;}var im=new Image();im.onload=function(){cache={};cache[i]=im;done(im);};im.src=IMG[i];}
+var ICON_DOOR=""<svg viewBox='0 0 64 64'><circle cx='32' cy='32' r='30' fill='rgba(17,24,39,.85)'/><rect x='22' y='14' width='20' height='36' rx='2' fill='none' stroke='#fff' stroke-width='3.5'/><circle cx='37' cy='33' r='2.4' fill='#fff'/></svg>"";
+var ICON_STAIRS=""<svg viewBox='0 0 64 64'><circle cx='32' cy='32' r='30' fill='rgba(17,24,39,.85)'/><path d='M14 46h10v-8h10v-8h10v-8h8' fill='none' stroke='#fff' stroke-width='3.5' stroke-linejoin='round' stroke-linecap='round'/></svg>"";
+function buildDoors(){
+ doorsEl.innerHTML='';markers=[];
+ cur.doors.forEach(function(d){var t=room(d.t);if(!t)return;
+  var el=document.createElement('div');el.className='door';el.innerHTML=d.s?ICON_STAIRS:ICON_DOOR;
+  var sp=document.createElement('span');sp.textContent=t.name;el.appendChild(sp);
+  el.onclick=function(e){e.stopPropagation();go(t.id,true);};
+  doorsEl.appendChild(el);markers.push({el:el,x:d.x,y:d.y,z:d.z});});
+}
+function buildMenu(){
+ menu.innerHTML='';var h=document.createElement('h2');h.textContent=P.title;menu.appendChild(h);
+ P.floors.forEach(function(f){var list=P.rooms.filter(function(r){return r.floor===f.id;});if(!list.length)return;
+  var h3=document.createElement('h3');h3.textContent=f.name;menu.appendChild(h3);
+  list.forEach(function(r){var b=document.createElement('button');b.className='room'+(r===cur?' cur':'');b.textContent=r.name;
+   b.onclick=function(){menu.classList.remove('open');go(r.id,false);};menu.appendChild(b);});});
+}
+function go(id,keep){
+ var r=room(id);if(!r||busy||(r===cur&&keep))return;busy=true;fadeEl.style.opacity=1;
+ setTimeout(function(){load(imgOf(r),function(im){upload(im);cur=r;if(!keep)yaw=0;pitch=0;fov=70;buildDoors();buildMenu();fadeEl.style.opacity=0;busy=false;});},250);
+}
+function setNight(n){night=n;nb.innerHTML=night?'&#9790;':'&#9728;';nb.title=night?P.labels.night:P.labels.day;if(cur){var c=cur;busy=true;load(imgOf(c),function(im){upload(im);busy=false;});}}
+if(P.rooms.some(function(r){return r.night>=0;}))setNight(false);else nb.style.display='none';
+document.getElementById('mb').onclick=function(){menu.classList.toggle('open');};
+var ptrs={},lastDist=0;
+function look(dx,dy){var k=fov/Math.max(1,innerHeight);yaw-=dx*k;pitch=Math.max(-89,Math.min(89,pitch-dy*k));}
+cv.addEventListener('pointerdown',function(e){ptrs[e.pointerId]={x:e.clientX,y:e.clientY};cv.setPointerCapture(e.pointerId);menu.classList.remove('open');lastDist=0;});
+cv.addEventListener('pointermove',function(e){var p=ptrs[e.pointerId];if(!p)return;var ids=Object.keys(ptrs);
+ if(ids.length===1){look(e.clientX-p.x,e.clientY-p.y);}
+ p.x=e.clientX;p.y=e.clientY;
+ if(ids.length===2){var a=ptrs[ids[0]],b=ptrs[ids[1]];var d=Math.hypot(a.x-b.x,a.y-b.y);if(lastDist>0)fov=Math.max(30,Math.min(90,fov*lastDist/d));lastDist=d;}});
+function up(e){delete ptrs[e.pointerId];lastDist=0;}
+cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',up);
+cv.addEventListener('wheel',function(e){e.preventDefault();fov=Math.max(30,Math.min(90,fov+e.deltaY*0.05));},{passive:false});
+function frame(){
+ var dpr=Math.min(2,window.devicePixelRatio||1),W=innerWidth,H=innerHeight;
+ if(cv.width!==Math.floor(W*dpr)||cv.height!==Math.floor(H*dpr)){cv.width=Math.floor(W*dpr);cv.height=Math.floor(H*dpr);}
+ gl.viewport(0,0,cv.width,cv.height);
+ var th=Math.tan(fov*R/2),asp=W/H,yw=yaw*R,pt=pitch*R;
+ if(tex){gl.uniform1f(uY,yw);gl.uniform1f(uP,pt);gl.uniform1f(uT,th);gl.uniform1f(uA,asp);gl.drawArrays(gl.TRIANGLES,0,6);}
+ var cy=Math.cos(yw),sy=Math.sin(yw),cp=Math.cos(pt),sp=Math.sin(pt);
+ markers.forEach(function(m){var x1=m.x*cy-m.z*sy,z1=m.x*sy+m.z*cy,y2=m.y*cp+z1*sp,z2=-m.y*sp+z1*cp;
+  if(z2<0.05){m.el.style.display='none';return;}m.el.style.display='block';
+  m.el.style.left=((x1/(z2*th*asp)+1)/2*W)+'px';m.el.style.top=((1-y2/(z2*th))/2*H)+'px';});
+ requestAnimationFrame(frame);
+}
+if(!gl){document.body.innerHTML='<p style=padding:20px>WebGL is not available in this browser.</p>';return;}
+requestAnimationFrame(frame);
+go(P.start,false);
+})();
+</script></body></html>
+";
+
+        static string Js(string text)
+        {
+            var sb = new System.Text.StringBuilder("'");
+            foreach (char c in text ?? "")
+            {
+                if (c == '\\' || c == '\'') sb.Append('\\').Append(c);
+                else if (c == '<') sb.Append("\\x3c");
+                else if (c == '\n') sb.Append("\\n");
+                else if (c == '\r') { }
+                else sb.Append(c);
+            }
+            return sb.Append('\'').ToString();
+        }
+
+        static string HtmlEscape(string text)
+        {
+            return (text ?? "").Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
+        }
+
+        static string Num(float v) { return v.ToString("0.#####", System.Globalization.CultureInfo.InvariantCulture); }
+
+        // maxWidth 0 keeps the original photo files.
+        IEnumerator HtmlExportRoutine(ProjectData p, int maxWidth)
+        {
+            if (busy) yield break;
+            if (!IsPC && !NativeFilePicker.CanExportFiles())
+            {
+                ShowHint("Export is not supported on this device.", 4f);
+                yield break;
+            }
+            busy = true;
+            ShowHint("Preparing web page...", -1f);
+            yield return null;
+            yield return null;
+
+            string outPath = Path.Combine(Application.temporaryCachePath, ProjectStore.SafeFileName(p.name) + ".html");
+            bool ok = false;
+            StreamWriter w = null;
+            try
+            {
+                if (File.Exists(outPath)) File.Delete(outPath);
+                w = new StreamWriter(outPath, false, new System.Text.UTF8Encoding(false));
+                w.Write(HtmlHead.Replace("__TITLE__", HtmlEscape(p.name)).Replace("__LANG__", arabic ? "ar" : "en"));
+            }
+            catch (Exception e) { Debug.LogException(e); }
+
+            var index = new Dictionary<string, int>();
+            var roomJson = new List<string>();
+            string start = null;
+            if (w != null)
+            {
+                foreach (RoomData r in p.rooms)
+                {
+                    int img = -1, nightImg = -1;
+                    foreach (bool isNight in new[] { false, true })
+                    {
+                        string path = ProjectStore.FileOf(p, isNight ? r.nightImageFile : r.imageFile);
+                        if (path == null || !File.Exists(path)) continue;
+                        int at;
+                        if (!index.TryGetValue(path, out at))
+                        {
+                            string url = null;
+                            try { url = PhotoDataUrl(path, maxWidth); }
+                            catch (Exception e) { Debug.LogException(e); }
+                            yield return null;
+                            if (url == null) continue;
+                            at = index.Count;
+                            index[path] = at;
+                            try { w.Write(Js(url) + ",\n"); }
+                            catch (Exception e) { Debug.LogException(e); }
+                        }
+                        if (isNight) nightImg = at; else img = at;
+                    }
+                    if (img < 0) continue;
+                    if (start == null) start = r.id;
+                    var doors = new List<string>();
+                    foreach (DoorData d in r.doors)
+                    {
+                        if (d.unplaced) continue;
+                        Vector3 dir = d.Direction.normalized;
+                        doors.Add("{t:" + Js(d.targetRoomId) + ",s:" + (d.IsStairs ? "1" : "0") +
+                                  ",x:" + Num(dir.x) + ",y:" + Num(dir.y) + ",z:" + Num(dir.z) + "}");
+                    }
+                    roomJson.Add("{id:" + Js(r.id) + ",name:" + Js(r.name) + ",floor:" + Js(r.floorId) +
+                                 ",img:" + img + ",night:" + nightImg + ",doors:[" + string.Join(",", doors.ToArray()) + "]}");
+                }
+
+                try
+                {
+                    var floors = new List<string>();
+                    foreach (FloorData f in p.floors) floors.Add("{id:" + Js(f.id) + ",name:" + Js(f.name) + "}");
+                    w.Write("];\nvar P={title:" + Js(p.name) + ",start:" + Js(start) +
+                            ",labels:{rooms:" + Js(T("Rooms")) + ",day:" + Js(T("Day")) + ",night:" + Js(T("Night")) + "}" +
+                            ",floors:[" + string.Join(",", floors.ToArray()) + "],rooms:[" + string.Join(",", roomJson.ToArray()) + "]};\n");
+                    w.Write(HtmlTail);
+                    ok = start != null;
+                }
+                catch (Exception e) { Debug.LogException(e); }
+                try { w.Close(); } catch { }
+            }
+
+            if (!ok)
+            {
+                busy = false;
+                try { File.Delete(outPath); } catch { }
+                ShowHint("Export failed.", 4f);
+                yield break;
+            }
+
+            hintBox.SetActive(false);
+            SaveOrShare(outPath, "html", success =>
+            {
+                busy = false;
+                ShowHint(success ? "Web page exported." : "Export cancelled.", 3f);
+            });
+        }
+
+        static string PhotoDataUrl(string path, int maxWidth)
+        {
+            byte[] bytes;
+            string mime = "image/jpeg";
+            if (maxWidth <= 0)
+            {
+                bytes = File.ReadAllBytes(path);
+                if (path.EndsWith(".png", StringComparison.OrdinalIgnoreCase)) mime = "image/png";
+            }
+            else
+            {
+                Texture2D tex = LoadTexture(path, maxWidth);
+                if (tex == null) return null;
+                bytes = tex.EncodeToJPG(maxWidth >= 4096 ? 90 : 82);
+                Destroy(tex);
+            }
+            return "data:" + mime + ";base64," + Convert.ToBase64String(bytes);
+        }
+
+        // =====================================================================
         // Opening / closing a project. Changes are kept in memory until Save.
         // =====================================================================
 
@@ -1697,10 +1963,10 @@ namespace Viewer360
         {
             SetMenuOpen(false);
             if (project == null || mode != Mode.Viewing) return;
-            if (!dirty) { StartCoroutine(ExportRoutine(project)); return; }
+            if (!dirty) { ChooseExport(project); return; }
             ShowConfirm("Save and export?", "Your changes will be saved before exporting.", "Save & export", AccentColor, () =>
             {
-                if (SaveNow()) StartCoroutine(ExportRoutine(project));
+                if (SaveNow()) ChooseExport(project);
             });
         }
 
@@ -4446,6 +4712,16 @@ namespace Viewer360
             "Tap a circle for its tools. Hold a circle to delete. Drag a circle to move it.", "اضغط دائرة لعرض أدواتها. اضغط مطولاً للحذف. اسحب الدائرة لتحريكها.",
             "Drag the empty space to move around. Pinch or scroll to zoom.", "اسحب المساحة الفارغة للتنقل. قرّب بإصبعين أو بالعجلة للتكبير.",
             "Tap a room to view it in 360°.", "اضغط على غرفة لعرضها بـ 360°.",
+            "Project file (.pano)", "ملف المشروع (.pano)",
+            "Web page (.html)", "صفحة ويب (.html)",
+            "Web page quality", "جودة صفحة الويب",
+            "Max (original photos)", "أقصى (الصور الأصلية)",
+            "High (4096 px)", "عالية (4096 بكسل)",
+            "Light (2048 px, small file)", "خفيفة (2048 بكسل، ملف صغير)",
+            "Preparing web page...", "جارٍ تجهيز صفحة الويب...",
+            "Web page exported.", "تم تصدير صفحة الويب.",
+            "Rooms", "الغرف",
+            "Night", "ليل",
         };
 
         bool arabic;
