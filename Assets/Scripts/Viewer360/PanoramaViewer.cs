@@ -346,6 +346,7 @@ namespace Viewer360
             public DoorData door;
             public RectTransform rect;
             public Button button;
+            public CanvasGroup group;
         }
 
         struct SheetAction
@@ -373,6 +374,20 @@ namespace Viewer360
         [SerializeField] float minFov = 30f;
         [SerializeField] float maxFov = 90f;
         [SerializeField] float defaultFov = 70f;
+
+        [Header("Doors")]
+        [Tooltip("Size of the door / stairs icons in the 360 view.")]
+        [SerializeField] float doorIconSize = 124f;
+        [Tooltip("Phone: seconds the icons stay fully visible after you stop looking around.")]
+        [SerializeField] float doorVisibleSeconds = 3f;
+        [Tooltip("Phone: how visible the icons are while the camera is still (0 = hidden, 1 = full).")]
+        [SerializeField, Range(0f, 1f)] float doorStillAlpha = 0.15f;
+        [Tooltip("How fast the icons fade out (per second).")]
+        [SerializeField] float doorFadeOutSpeed = 1.5f;
+        [Tooltip("How fast the icons fade in (per second).")]
+        [SerializeField] float doorFadeInSpeed = 8f;
+        [Tooltip("VR: seconds to look at a door before going through it.")]
+        [SerializeField] float vrGazeSeconds = 1.5f;
 
         // ---- palette (Tailwind "Slate" grays + "Blue" accent) ----
         static readonly Color BackgroundColor = Hex(0x0B1120);       // slate-950, blue-tinted
@@ -447,8 +462,6 @@ namespace Viewer360
         RectTransform doorLayer;
         CanvasGroup doorGroup;               // fades the door icons when the camera is still
         float lastLookTime, lastYaw, lastPitch, lastFov;
-        const float DoorsStillAlpha = 0.15f;
-        const float DoorsVisibleSeconds = 3f;
         GameObject menuButton;
         RectTransform menuPanelRect;
         GameObject menuPanel;
@@ -711,6 +724,7 @@ namespace Viewer360
             UpdateSafeArea();
 
             if (Input.GetKeyDown(KeyCode.Escape)) OnBackPressed(); // Android back button
+            HandleKeys();
 
             if (cropTex != null) HandleCropInput();
 
@@ -760,8 +774,9 @@ namespace Viewer360
             lastPitch = pitch;
             lastFov = cam.fieldOfView;
             if (looking || mode != Mode.Viewing) lastLookTime = Time.unscaledTime;
-            float target = Time.unscaledTime - lastLookTime < DoorsVisibleSeconds ? 1f : DoorsStillAlpha;
-            float speed = target > doorGroup.alpha ? 8f : 1.5f; // quick to show, slow to fade
+            if (IsPC) { doorGroup.alpha = 1f; return; } // PC: each icon shows on hover instead (LateUpdate)
+            float target = Time.unscaledTime - lastLookTime < doorVisibleSeconds ? 1f : doorStillAlpha;
+            float speed = target > doorGroup.alpha ? doorFadeInSpeed : doorFadeOutSpeed;
             doorGroup.alpha = Mathf.MoveTowards(doorGroup.alpha, target, Time.unscaledDeltaTime * speed);
         }
 
@@ -790,7 +805,89 @@ namespace Viewer360
                 RectTransformUtility.ScreenPointToLocalPointInRectangle(doorLayer, screen, null, out local);
                 m.rect.anchoredPosition = local;
                 m.button.interactable = mode == Mode.Viewing && !transitioning;
+                // PC: invisible until the mouse is over it (all visible while placing doors).
+                float want = 1f;
+                if (IsPC && mode == Mode.Viewing)
+                {
+                    float px = doorIconSize * 0.7f * Screen.width / Mathf.Max(1f, canvasRoot.rect.width);
+                    want = Vector2.Distance(Input.mousePosition, screen) < px ? 1f : 0f;
+                }
+                float sp = want > m.group.alpha ? doorFadeInSpeed : doorFadeOutSpeed * 2f;
+                m.group.alpha = Mathf.MoveTowards(m.group.alpha, want, Time.unscaledDeltaTime * sp);
             }
+        }
+
+        bool Typing()
+        {
+            var go = EventSystem.current != null ? EventSystem.current.currentSelectedGameObject : null;
+            var field = go != null ? go.GetComponent<TMP_InputField>() : null;
+            return field != null && field.isFocused;
+        }
+
+        static bool Key(KeyCode k) { return Input.GetKeyDown(k); }
+
+        // PC keyboard shortcuts.
+        void HandleKeys()
+        {
+            if (!IsPC || Typing() || openDialog != null || transitioning || busy) return;
+            bool shift = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+            bool ctrl = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl) ||
+                        Input.GetKey(KeyCode.LeftCommand) || Input.GetKey(KeyCode.RightCommand);
+            bool plus = Key(KeyCode.Equals) || Key(KeyCode.Plus) || Key(KeyCode.KeypadPlus);
+            bool minus = Key(KeyCode.Minus) || Key(KeyCode.KeypadMinus);
+            bool del = Key(KeyCode.Delete) || Key(KeyCode.Backspace);
+
+            if (project == null)
+            {
+                if (ctrl && Key(KeyCode.N)) ShowNewProjectDialog();
+                else if (ctrl && Key(KeyCode.I)) OnImportPressed();
+                return;
+            }
+
+            if (ctrl && Key(KeyCode.S)) { SaveShortcut(); return; }
+
+            if (layoutOpen)
+            {
+                Vector2 center = new Vector2(Screen.width, Screen.height) / 2f;
+                if (shift && Key(KeyCode.A)) OnLayoutAddRoom();
+                else if (shift && Key(KeyCode.S)) OnLayoutAddStairs();
+                else if (del) { if (layoutDeleteMode) ConfirmDeleteSelection(); else if (layoutSelected != null) ActDelete(); }
+                else if (Key(KeyCode.F2)) ActRename();
+                else if (Key(KeyCode.C)) ActConnect();
+                else if (Key(KeyCode.D)) ActDisconnect();
+                else if (Key(KeyCode.V) || Key(KeyCode.Return)) ActView();
+                else if (Key(KeyCode.L)) RequestCloseLayout();
+                else if (plus) ZoomLayout(1.15f, center);
+                else if (minus) ZoomLayout(1f / 1.15f, center);
+                return;
+            }
+
+            if (mode != Mode.Viewing)
+            {
+                if (Key(KeyCode.Return) || Key(KeyCode.KeypadEnter) || Key(KeyCode.Space)) OnPlaceDoorPressed();
+            }
+            else if (shift && Key(KeyCode.A)) OnAddRoomPressed();
+            else if (Key(KeyCode.L)) OpenLayout();
+            else if (Key(KeyCode.M)) SetMenuOpen(!menuOpen);
+            else if (Key(KeyCode.F2) && CanEdit && currentRoom != null) EditRoomName(currentRoom);
+            else if (plus) cam.fieldOfView = Mathf.Clamp(cam.fieldOfView - 5f, minFov, maxFov);
+            else if (minus) cam.fieldOfView = Mathf.Clamp(cam.fieldOfView + 5f, minFov, maxFov);
+
+            // Arrow keys look around.
+            float h = (Input.GetKey(KeyCode.RightArrow) ? 1f : 0f) - (Input.GetKey(KeyCode.LeftArrow) ? 1f : 0f);
+            float v = (Input.GetKey(KeyCode.UpArrow) ? 1f : 0f) - (Input.GetKey(KeyCode.DownArrow) ? 1f : 0f);
+            if ((h != 0f || v != 0f) && !layoutOpen)
+            {
+                yaw += h * 90f * Time.unscaledDeltaTime;
+                pitch = Mathf.Clamp(pitch - v * 60f * Time.unscaledDeltaTime, -89f, 89f);
+            }
+        }
+
+        void SaveShortcut()
+        {
+            if (!CanEdit) return;
+            if (layoutOpen && rooms.Exists(r => !HasPhoto(r))) { ShowHint("Add a 360° photo to every room first.", 3f); return; }
+            if (SaveNow()) ShowHint("Saved.", 2f);
         }
 
         void OnBackPressed()
@@ -1302,6 +1399,7 @@ namespace Viewer360
                 }));
             EndDialog();
             input.Select();
+            input.ActivateInputField(); // opens the phone / tablet keyboard
             input.ActivateInputField();
         }
 
@@ -1331,7 +1429,15 @@ namespace Viewer360
 
         void OnImportPressed()
         {
-            if (busy || NativeFilePicker.IsFilePickerBusy()) return;
+            if (busy) return;
+            if (IsPC)
+            {
+                string file = PcOpenFile("Import a project", new SFB.ExtensionFilter("PANORAMA GATEWAY project", "pano", "door"),
+                                         new SFB.ExtensionFilter("All files", "*"));
+                if (file != null) StartCoroutine(ImportRoutine(file));
+                return;
+            }
+            if (NativeFilePicker.IsFilePickerBusy()) return;
             // Any file type: chat apps often rename project files, so the content is checked instead.
             string fileType = Application.platform == RuntimePlatform.IPhonePlayer ? "public.data" : "*/*";
             NativeFilePicker.PickFile(path =>
@@ -1371,7 +1477,7 @@ namespace Viewer360
         IEnumerator ExportRoutine(ProjectData p)
         {
             if (busy) yield break;
-            if (!NativeFilePicker.CanExportFiles())
+            if (!IsPC && !NativeFilePicker.CanExportFiles())
             {
                 ShowHint("Export is not supported on this device.", 4f);
                 yield break;
@@ -1400,10 +1506,9 @@ namespace Viewer360
             }
 
             hintBox.SetActive(false);
-            NativeFilePicker.ExportFile(outPath, success =>
+            SaveOrShare(outPath, FileExtension, success =>
             {
                 busy = false;
-                try { File.Delete(outPath); } catch { /* temp file, ignore */ }
                 ShowHint(success ? "Project exported." : "Export cancelled.", 3f);
             });
         }
@@ -2151,15 +2256,59 @@ namespace Viewer360
         // Images
         // =====================================================================
 
-        // Android: image/* includes the gallery. iPhone: this plugin opens the Files app.
+        static bool IsPC { get { return !Application.isMobilePlatform; } }
+
+        // Phones and tablets: the photo gallery. PC (and the Unity Editor): a file window.
         void PickImage(Action<string> onPicked)
         {
-            if (NativeFilePicker.IsFilePickerBusy()) return;
-            string fileType = Application.platform == RuntimePlatform.IPhonePlayer ? "public.image" : "image/*";
-            NativeFilePicker.PickFile(path =>
+            if (IsPC)
+            {
+                string file = PcOpenFile("Pick a photo", new SFB.ExtensionFilter("Images", "jpg", "jpeg", "png"));
+                if (file != null) onPicked(file);
+                return;
+            }
+            if (NativeGallery.IsMediaPickerBusy()) return;
+            NativeGallery.GetImageFromGallery(path =>
             {
                 if (!string.IsNullOrEmpty(path)) onPicked(path);
-            }, fileType);
+            }, "");
+        }
+
+        static string PcOpenFile(string title, params SFB.ExtensionFilter[] filters)
+        {
+            string[] paths = SFB.StandaloneFileBrowser.OpenFilePanel(title, "", filters, false);
+            if (paths == null || paths.Length == 0 || string.IsNullOrEmpty(paths[0])) return null;
+            string path = paths[0];
+            if (path.StartsWith("file://")) path = new Uri(path).LocalPath;
+            return path;
+        }
+
+        // Phones: share / save sheet. PC: a save window. Deletes the temp file afterwards.
+        void SaveOrShare(string tempPath, string extension, Action<bool> done)
+        {
+            if (IsPC)
+            {
+                bool ok = false;
+                try
+                {
+                    string dest = SFB.StandaloneFileBrowser.SaveFilePanel("Save", "", Path.GetFileNameWithoutExtension(tempPath), extension);
+                    if (!string.IsNullOrEmpty(dest))
+                    {
+                        if (dest.StartsWith("file://")) dest = new Uri(dest).LocalPath;
+                        File.Copy(tempPath, dest, true);
+                        ok = true;
+                    }
+                }
+                catch (Exception e) { Debug.LogException(e); }
+                try { File.Delete(tempPath); } catch { }
+                done(ok);
+                return;
+            }
+            NativeFilePicker.ExportFile(tempPath, success =>
+            {
+                try { File.Delete(tempPath); } catch { }
+                done(success);
+            });
         }
 
         // Copies the picked image into the project folder and makes a small thumbnail.
@@ -2383,7 +2532,7 @@ namespace Viewer360
 
                 var rt = NewRect("Door to " + target.data.name, doorLayer);
                 rt.anchorMin = rt.anchorMax = new Vector2(0.5f, 0.5f);
-                rt.sizeDelta = new Vector2(124, 124);
+                rt.sizeDelta = new Vector2(doorIconSize, doorIconSize);
                 var img = rt.gameObject.AddComponent<Image>();
                 img.sprite = door.IsStairs ? stairsIcon : doorIcon;
                 img.preserveAspect = true;
@@ -2407,7 +2556,9 @@ namespace Viewer360
                 label.raycastTarget = false;
                 Stretch(label.rectTransform, 6f);
 
-                markers.Add(new Marker { door = door, rect = rt, button = button });
+                var group = rt.gameObject.AddComponent<CanvasGroup>();
+                group.alpha = IsPC ? 0f : 1f;
+                markers.Add(new Marker { door = door, rect = rt, button = button, group = group });
             }
         }
 
@@ -2967,6 +3118,7 @@ namespace Viewer360
                 new SheetAction("Save", AccentColor, save));
             EndDialog();
             input.Select();
+            input.ActivateInputField(); // opens the phone / tablet keyboard
             input.ActivateInputField();
         }
 
