@@ -54,6 +54,7 @@ namespace Viewer360
         public string name;
         public string floorId;
         public string imageFile;
+        public string nightImageFile;  // optional night version (same door spots)
         public string thumbFile;
         public List<DoorData> doors = new List<DoorData>();
 
@@ -279,6 +280,7 @@ namespace Viewer360
             foreach (RoomData r in p.rooms)
             {
                 if (!string.IsNullOrEmpty(r.imageFile)) set.Add(r.imageFile);
+                if (!string.IsNullOrEmpty(r.nightImageFile)) set.Add(r.nightImageFile);
                 if (!string.IsNullOrEmpty(r.thumbFile)) set.Add(r.thumbFile);
             }
             return set;
@@ -304,6 +306,7 @@ namespace Viewer360
                 if (!p.floors.Exists(f => f.id == r.floorId)) r.floorId = p.floors[0].id; // older projects
 
                 r.imageFile = OnlyFileName(r.imageFile);
+                r.nightImageFile = OnlyFileName(r.nightImageFile);
                 r.thumbFile = OnlyFileName(r.thumbFile);
             }
         }
@@ -460,6 +463,10 @@ namespace Viewer360
 
         GameObject viewerRoot;
         RectTransform doorLayer;
+        bool nightMode;                      // show night photos where a room has one
+        RectTransform topBar;                // round buttons at the top right
+        GameObject dayNightButton;
+        Image sunImage, moonImage;
         CanvasGroup doorGroup;               // fades the door icons when the camera is still
         float lastLookTime, lastYaw, lastPitch, lastFov;
         GameObject menuButton;
@@ -539,6 +546,7 @@ namespace Viewer360
         Sprite doorIcon, stairsIcon, penIcon, dotsIcon, personIcon, creatorModeIcon, menuIcon, chevronIcon;
         Sprite homeIcon, exportIcon, plusIcon, layoutIcon;
         Sprite eyeIcon, imageIcon, sizeIcon, bucketIcon, connectIcon, disconnectIcon, binIcon, closeIcon;
+        Sprite sunIcon, moonIcon;
         Image reticleImage;
         Texture2D gradientTexture;
         Texture2D radialTexture;             // clear in the middle, solid at the edge
@@ -1556,6 +1564,7 @@ namespace Viewer360
             skippedDoors.Clear();
             mode = Mode.Viewing;
             hideLayoutWhenBlack = false;
+            nightMode = false;
             ResetLayoutModes();
             bubbles.Clear();
             HideLayoutNow();
@@ -2054,7 +2063,7 @@ namespace Viewer360
             foreach (Room r in rooms) r.data.doors.RemoveAll(d => d.targetRoomId == room.data.id);
             rooms.Remove(room);
             project.rooms.Remove(room.data);
-            foreach (string f in new[] { room.data.imageFile, room.data.thumbFile })
+            foreach (string f in new[] { room.data.imageFile, room.data.nightImageFile, room.data.thumbFile })
             {
                 string path = ProjectStore.FileOf(project, f);
                 if (path != null && sessionFiles.Contains(path))
@@ -2198,18 +2207,14 @@ namespace Viewer360
 
             if (project == null) { yield return Fade(1f, 0f, 0.1f); fade.raycastTarget = false; transitioning = false; yield break; }
 
-            string path = ProjectStore.FileOf(project, room.data.imageFile);
-            Texture2D tex = path != null ? LoadTexture(path, Mathf.Min(maxTextureSize, SystemInfo.maxTextureSize)) : null;
+            Texture2D tex = LoadRoomPhoto(room);
             if (tex == null)
             {
                 ShowHint("Could not load " + room.data.name + ".", 4f);
             }
             else
             {
-                if (currentTexture != null) Destroy(currentTexture);
-                currentTexture = tex;
-                sphereMaterial.mainTexture = tex;
-                if (sphereMaterial.HasProperty("_BaseMap")) sphereMaterial.SetTexture("_BaseMap", tex);
+                ShowPhoto(tex);
                 sphereRenderer.enabled = true;
                 currentRoom = room;
             }
@@ -2428,6 +2433,7 @@ namespace Viewer360
         {
             bool placing = mode != Mode.Viewing;
             menuButton.SetActive(!placing);
+            RefreshTopButtons();
             if (placing) SetMenuOpen(false);
             reticle.SetActive(placing);
             placementBar.SetActive(placing);
@@ -2641,7 +2647,14 @@ namespace Viewer360
                     Texture2D src = LoadTexture(path, 2048);
                     if (src == null) { ShowHint("Could not open that image. Try a JPG or PNG.", 4f); return; }
                     ShowCropEditor(src, tex => SetRoomThumbnail(room, tex));
-                })));
+                })),
+                new SheetAction(string.IsNullOrEmpty(room.data.nightImageFile) ? "Add night photo" : "Change night photo", NeutralColor,
+                    () => PickImage(path => { if (CanEdit && rooms.Contains(room)) SetNightPhoto(room, path); })),
+                new SheetAction("Remove night photo", DangerColor, () =>
+                {
+                    if (string.IsNullOrEmpty(room.data.nightImageFile)) { ShowHint("This room has no night photo.", 2.5f); return; }
+                    RemoveNightPhoto(room);
+                }));
         }
 
         // Saves a new square thumbnail under a new file name, so Discard can undo it.
@@ -3412,12 +3425,40 @@ namespace Viewer360
             emptyRt.anchorMin = emptyRt.anchorMax = new Vector2(0.5f, 0.5f);
             emptyRt.sizeDelta = new Vector2(800, 300);
 
-            // --- Round menu button (top right) ---
-            var menuBtn = MakeIconButton(safe, menuIcon, 112f, () => SetMenuOpen(!menuOpen));
+            // --- Round buttons at the top right: day/night, (language, VR,) rooms menu ---
+            topBar = NewRect("Top Buttons", safe);
+            topBar.anchorMin = topBar.anchorMax = topBar.pivot = new Vector2(1, 1);
+            topBar.anchoredPosition = new Vector2(-30, -30);
+            topBar.sizeDelta = new Vector2(800, 112);
+            var tb = topBar.gameObject.AddComponent<HorizontalLayoutGroup>();
+            tb.spacing = 20;
+            tb.childAlignment = TextAnchor.UpperRight;
+            tb.childControlWidth = false;
+            tb.childControlHeight = false;
+            tb.childForceExpandWidth = false;
+            tb.childForceExpandHeight = false;
+
+            // Sun / moon switch: the active one is bright.
+            var dn = MakeIconButton(topBar, null, 112f, ToggleNight);
+            dn.GetComponent<Image>().color = SurfaceColor;
+            Destroy(dn.transform.Find("Icon").gameObject);
+            sunImage = NewRect("Sun", dn.transform).gameObject.AddComponent<Image>();
+            moonImage = NewRect("Moon", dn.transform).gameObject.AddComponent<Image>();
+            sunImage.sprite = sunIcon;
+            moonImage.sprite = moonIcon;
+            foreach (Image im in new[] { sunImage, moonImage })
+            {
+                im.raycastTarget = false;
+                im.preserveAspect = true;
+                im.rectTransform.anchorMin = im.rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
+                im.rectTransform.sizeDelta = new Vector2(44, 44);
+            }
+            sunImage.rectTransform.anchoredPosition = new Vector2(-20, 0);
+            moonImage.rectTransform.anchoredPosition = new Vector2(20, 0);
+            dayNightButton = dn.gameObject;
+
+            var menuBtn = MakeIconButton(topBar, menuIcon, 112f, () => SetMenuOpen(!menuOpen));
             menuBtn.GetComponent<Image>().color = SurfaceColor;
-            var menuRt = (RectTransform)menuBtn.transform;
-            menuRt.anchorMin = menuRt.anchorMax = menuRt.pivot = new Vector2(1, 1);
-            menuRt.anchoredPosition = new Vector2(-30, -30);
             menuButton = menuBtn.gameObject;
 
             // --- Menu panel (right side, stacked with a layout group) ---
@@ -3990,6 +4031,9 @@ namespace Viewer360
             connectIcon = MakeSprite(Rasterize(128, SdConnect, false), 0f);
             disconnectIcon = MakeSprite(Rasterize(128, SdDisconnect, false), 0f);
             binIcon = MakeSprite(Rasterize(128, SdBin, false), 0f);
+            sunIcon = MakeSprite(Rasterize(128, SdSun, false), 0f);
+            moonIcon = MakeSprite(Rasterize(128, p =>
+                Mathf.Max(SdCircle(p, new Vector2(0.5f, 0.5f), 0.34f), -SdCircle(p, new Vector2(0.66f, 0.62f), 0.29f)), false), 0f);
             closeIcon = MakeSprite(Rasterize(128, p =>
                 Mathf.Min(SdSegment(p, new Vector2(0.27f, 0.27f), new Vector2(0.73f, 0.73f), 0.05f),
                           SdSegment(p, new Vector2(0.27f, 0.73f), new Vector2(0.73f, 0.27f), 0.05f)), false), 0f);
@@ -4055,6 +4099,20 @@ namespace Viewer360
         }
 
         // House: roof + body with a door cut out.
+        // Sun: disc with eight rays.
+        static float SdSun(Vector2 p)
+        {
+            var c = new Vector2(0.5f, 0.5f);
+            float d = SdCircle(p, c, 0.17f);
+            for (int i = 0; i < 8; i++)
+            {
+                float a = i * Mathf.PI / 4f;
+                var dir = new Vector2(Mathf.Cos(a), Mathf.Sin(a));
+                d = Mathf.Min(d, SdSegment(p, c + dir * 0.27f, c + dir * 0.40f, 0.04f));
+            }
+            return d;
+        }
+
         // Eye: almond outline with a round pupil.
         static float SdEye(Vector2 p)
         {
@@ -5444,19 +5502,101 @@ namespace Viewer360
             RebuildLayout();
         }
 
-        // The photo of the room on screen changed: load it again (behind Layout).
+        // The photo of the room on screen changed: load it again.
         IEnumerator EnterRoomReload(Room r)
         {
-            string path = ProjectStore.FileOf(project, r.data.imageFile);
-            Texture2D tex = path != null ? LoadTexture(path, Mathf.Min(maxTextureSize, SystemInfo.maxTextureSize)) : null;
-            if (tex != null)
-            {
-                if (currentTexture != null) Destroy(currentTexture);
-                currentTexture = tex;
-                sphereMaterial.mainTexture = tex;
-                if (sphereMaterial.HasProperty("_BaseMap")) sphereMaterial.SetTexture("_BaseMap", tex);
-            }
+            Texture2D tex = LoadRoomPhoto(r);
+            if (tex != null) ShowPhoto(tex);
             yield break;
+        }
+
+        // Day photo, or the night one when night mode is on and the room has it.
+        string ActivePhotoFile(Room r)
+        {
+            return nightMode && !string.IsNullOrEmpty(r.data.nightImageFile) ? r.data.nightImageFile : r.data.imageFile;
+        }
+
+        Texture2D LoadRoomPhoto(Room r)
+        {
+            string path = ProjectStore.FileOf(project, ActivePhotoFile(r));
+            return path != null ? LoadTexture(path, Mathf.Min(maxTextureSize, SystemInfo.maxTextureSize)) : null;
+        }
+
+        void ShowPhoto(Texture2D tex)
+        {
+            if (currentTexture != null) Destroy(currentTexture);
+            currentTexture = tex;
+            sphereMaterial.mainTexture = tex;
+            if (sphereMaterial.HasProperty("_BaseMap")) sphereMaterial.SetTexture("_BaseMap", tex);
+        }
+
+        // ---- day / night ----
+
+        void ToggleNight()
+        {
+            if (transitioning || currentRoom == null) return;
+            nightMode = !nightMode;
+            RefreshTopButtons();
+            if (!string.IsNullOrEmpty(currentRoom.data.nightImageFile)) StartCoroutine(SwapPhotoRoutine());
+            else ShowHint(nightMode ? "Night: rooms with a night photo show it." : "Day", 2.5f);
+        }
+
+        IEnumerator SwapPhotoRoutine()
+        {
+            transitioning = true;
+            fade.raycastTarget = true;
+            yield return Fade(0f, 1f, 0.2f);
+            Texture2D tex = currentRoom != null ? LoadRoomPhoto(currentRoom) : null;
+            if (tex != null) ShowPhoto(tex);
+            yield return Fade(1f, 0f, 0.2f);
+            fade.raycastTarget = false;
+            transitioning = false;
+        }
+
+        // Copies a night photo for this room (new file name, so Discard can undo it).
+        void SetNightPhoto(Room room, string pickedPath)
+        {
+            try
+            {
+                string ext = Path.GetExtension(pickedPath);
+                if (string.IsNullOrEmpty(ext)) ext = ".jpg";
+                string file = room.data.id + "_night_" + ProjectStore.NewId().Substring(0, 6) + ext.ToLowerInvariant();
+                string path = ProjectStore.FileOf(project, file);
+                File.Copy(pickedPath, path, true);
+                Texture2D test = LoadTexture(path, 256);
+                if (test == null) { File.Delete(path); ShowHint("Could not open that image. Try a JPG or PNG.", 4f); return; }
+                Destroy(test);
+                sessionFiles.Add(path);
+                room.data.nightImageFile = file;
+                MarkDirty();
+                RefreshTopButtons();
+                if (room == currentRoom && nightMode) StartCoroutine(SwapPhotoRoutine());
+                ShowHint("Night photo added to <b>" + room.data.name + "</b>. Use the sun / moon button to switch.", 3.5f);
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+                ShowHint("Could not add the night photo.", 4f);
+            }
+        }
+
+        void RemoveNightPhoto(Room room)
+        {
+            room.data.nightImageFile = null;
+            MarkDirty();
+            RefreshTopButtons();
+            if (room == currentRoom && nightMode) StartCoroutine(SwapPhotoRoutine());
+        }
+
+        // Shows / hides the round buttons next to the rooms menu button.
+        void RefreshTopButtons()
+        {
+            if (topBar == null) return;
+            bool viewing = mode == Mode.Viewing;
+            bool anyNight = project != null && rooms.Exists(r => !string.IsNullOrEmpty(r.data.nightImageFile));
+            dayNightButton.SetActive(viewing && anyNight);
+            sunImage.color = new Color(1, 1, 1, nightMode ? 0.35f : 1f);
+            moonImage.color = new Color(1, 1, 1, nightMode ? 1f : 0.35f);
         }
 
         // Four circles at their real proportions, name under each.
