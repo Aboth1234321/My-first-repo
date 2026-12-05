@@ -1,10 +1,3 @@
-// 360 room tours for interior designers.
-// Setup: create an empty GameObject in the scene, add this component, press Play.
-// Everything (home screen, projects, sphere, menus, doors, export/import) is built in code at runtime.
-//
-// Optional font: put Inter-Regular.ttf and Inter-SemiBold.ttf in Assets/Resources/Fonts.
-// Without them the default TextMeshPro font is used.
-
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -19,10 +12,6 @@ using UnityEngine.UI;
 
 namespace Viewer360
 {
-    // =========================================================================
-    // Saved data (JSON). Doors point at rooms by id, never by reference.
-    // =========================================================================
-
     [Serializable]
     public class DoorData
     {
@@ -30,11 +19,10 @@ namespace Viewer360
         public const string Stairs = "stairs";
 
         public string targetRoomId;
-        public string kind = Door;    // "door" or "stairs"
-        public float x, y, z; // direction from the sphere center
-        public bool unplaced;         // made in Layout: no spot in the 360 photo yet (x, y, z unused)
+        public string kind = Door;
+        public float x, y, z;
+        public bool unplaced;
 
-        // Layout: a stairs door to another floor shows as its own circle; this is where it sits.
         public bool laidOut;
         public float bx, by;
 
@@ -54,15 +42,14 @@ namespace Viewer360
         public string name;
         public string floorId;
         public string imageFile;
-        public string nightImageFile;  // optional night version (same door spots)
+        public string nightImageFile;
         public string thumbFile;
         public List<DoorData> doors = new List<DoorData>();
 
-        // Layout (bubble diagram). Defaults mean "not set yet", so older files still load.
-        public bool laidOut;          // false: the app picks a spot
-        public float bx, by;          // circle center
-        public float size;            // 0 = medium (1)
-        public string color;          // hex like "3B82F6"; empty = blue
+        public bool laidOut;
+        public float bx, by;
+        public float size;
+        public string color;
     }
 
     [Serializable]
@@ -80,18 +67,12 @@ namespace Viewer360
         public string id;
         public string name;
         public string thumbFile;
-        public bool locked;          // true for imported projects: view only
+        public bool locked;
         public long createdTicks;
         public long modifiedTicks;
-        public List<FloorData> floors = new List<FloorData>(); // in order: ground floor first
+        public List<FloorData> floors = new List<FloorData>();
         public List<RoomData> rooms = new List<RoomData>();
     }
-
-    // =========================================================================
-    // Project storage: one folder per project in persistentDataPath/Projects.
-    // Export = zip of that folder. The format id inside is brand-neutral, so
-    // renaming the app or the file extension later never breaks old files.
-    // =========================================================================
 
     public static class ProjectStore
     {
@@ -119,13 +100,12 @@ namespace Viewer360
                 name = name,
                 createdTicks = DateTime.UtcNow.Ticks,
             };
-            Sanitize(p); // adds the ground floor
+            Sanitize(p);
             Directory.CreateDirectory(DirOf(p));
             Save(p);
             return p;
         }
 
-        // Write to a temp file first so a crash never leaves a half-written project.json.
         public static void Save(ProjectData p)
         {
             p.modifiedTicks = DateTime.UtcNow.Ticks;
@@ -148,7 +128,7 @@ namespace Viewer360
                 string path = Path.Combine(dir, JsonName);
                 if (!File.Exists(path))
                 {
-                    string tmp = path + ".tmp"; // recover from a crash between delete and move
+                    string tmp = path + ".tmp";
                     if (!File.Exists(tmp)) continue;
                     path = tmp;
                 }
@@ -175,7 +155,6 @@ namespace Viewer360
             if (Directory.Exists(dir)) Directory.Delete(dir, true);
         }
 
-        // Removes files left behind by unsaved sessions (e.g. the app was killed before saving).
         public static void CleanUnreferenced(ProjectData p)
         {
             string dir = DirOf(p);
@@ -186,11 +165,10 @@ namespace Viewer360
             foreach (string file in Directory.GetFiles(dir))
             {
                 if (keep.Contains(Path.GetFileName(file))) continue;
-                try { File.Delete(file); } catch { /* ignore */ }
+                try { File.Delete(file); } catch {  }
             }
         }
 
-        // Writes the project as it is in memory (the caller decides when to save).
         public static string Export(ProjectData p, string extension)
         {
             string dir = DirOf(p);
@@ -210,7 +188,6 @@ namespace Viewer360
 
                 foreach (string f in files)
                 {
-                    // Images are already compressed: store them as-is (faster, same size).
                     ZipArchiveEntry entry = zip.CreateEntry(f, System.IO.Compression.CompressionLevel.NoCompression);
                     using (Stream es = entry.Open())
                     using (FileStream src = File.OpenRead(Path.Combine(dir, f)))
@@ -220,8 +197,6 @@ namespace Viewer360
             return outPath;
         }
 
-        // Checks the file's contents, not its extension: chat apps often rename files.
-        // Imported projects are always locked (view only), whatever the file says.
         public static ProjectData Import(string zipPath)
         {
             ProjectData p;
@@ -244,7 +219,6 @@ namespace Viewer360
                 newDir = DirOf(p);
                 Directory.CreateDirectory(newDir);
 
-                // Only extract files the project actually references, flat into the new folder.
                 HashSet<string> wanted = ReferencedFiles(p);
                 try
                 {
@@ -286,7 +260,6 @@ namespace Viewer360
             return set;
         }
 
-        // Strip any folder parts so stored names can never point outside the project folder.
         static void Sanitize(ProjectData p)
         {
             if (string.IsNullOrEmpty(p.name)) p.name = "Untitled project";
@@ -303,7 +276,7 @@ namespace Viewer360
                 if (r.doors == null) r.doors = new List<DoorData>();
                 foreach (DoorData d in r.doors)
                     if (d.kind != DoorData.Stairs) d.kind = DoorData.Door;
-                if (!p.floors.Exists(f => f.id == r.floorId)) r.floorId = p.floors[0].id; // older projects
+                if (!p.floors.Exists(f => f.id == r.floorId)) r.floorId = p.floors[0].id;
 
                 r.imageFile = OnlyFileName(r.imageFile);
                 r.nightImageFile = OnlyFileName(r.nightImageFile);
@@ -324,16 +297,10 @@ namespace Viewer360
         }
     }
 
-    // =========================================================================
-    // The app
-    // =========================================================================
-
     public class PanoramaViewer : MonoBehaviour
     {
-        // Placeholders: change any time before release. Old files keep working
-        // because import checks the content, not the extension.
         const string AppTitle = "PANORAMA GATEWAY";
-        const string FileExtension = "pano"; // older .door files still import (the content is checked, not the name)
+        const string FileExtension = "pano";
 
         const string PrefSensitivity = "viewer.sensitivity";
         const string PrefCreatorMode = "viewer.creatorMode";
@@ -402,45 +369,42 @@ namespace Viewer360
         [Tooltip("VR: how close to a door you must look before it shows (degrees).")]
         [SerializeField] float vrDoorShowAngle = 25f;
 
-        // ---- palette (Tailwind "Slate" grays + "Blue" accent) ----
-        static readonly Color BackgroundColor = Hex(0x0B1120);       // slate-950, blue-tinted
-        static readonly Color SurfaceColor = Hex(0x111827, 0.96f);   // panels, dialogs
-        static readonly Color CardColor = Hex(0x1E293B);             // slate-800
-        static readonly Color NeutralColor = Hex(0x334155);          // slate-700 buttons
-        static readonly Color SubtleColor = Hex(0x1E293B, 0.85f);    // small circle buttons
-        static readonly Color AccentColor = Hex(0x3B82F6);           // blue-500
-        static readonly Color GradientColor = Hex(0x0A0A0B);         // near-black card gradient
-        static readonly Color DangerColor = Hex(0xEF4444);           // red-500
-        static readonly Color TextColor = Hex(0xF1F5F9);             // slate-100
-        static readonly Color MutedTextColor = Hex(0x94A3B8);        // slate-400
+        static readonly Color BackgroundColor = Hex(0x0B1120);
+        static readonly Color SurfaceColor = Hex(0x111827, 0.96f);
+        static readonly Color CardColor = Hex(0x1E293B);
+        static readonly Color NeutralColor = Hex(0x334155);
+        static readonly Color SubtleColor = Hex(0x1E293B, 0.85f);
+        static readonly Color AccentColor = Hex(0x3B82F6);
+        static readonly Color GradientColor = Hex(0x0A0A0B);
+        static readonly Color DangerColor = Hex(0xEF4444);
+        static readonly Color TextColor = Hex(0xF1F5F9);
+        static readonly Color MutedTextColor = Hex(0x94A3B8);
 
         static Color Hex(int rgb, float alpha = 1f)
         {
             return new Color(((rgb >> 16) & 0xFF) / 255f, ((rgb >> 8) & 0xFF) / 255f, (rgb & 0xFF) / 255f, alpha);
         }
 
-        // ---- state ----
-        ProjectData project;                 // null = home screen
+        ProjectData project;
         readonly List<Room> rooms = new List<Room>();
         Room currentRoom;
-        Room pendingRoom;                    // room waiting for its forward door (new, or an existing one)
-        bool pendingIsExisting;              // true when linking to a room that is already in the project
-        Room returnTargetRoom;               // room the door being placed leads to
-        DoorData placingDoor;                // the unplaced door being placed now
-        readonly HashSet<DoorData> skippedDoors = new HashSet<DoorData>(); // "Later" during this visit
+        Room pendingRoom;
+        bool pendingIsExisting;
+        Room returnTargetRoom;
+        DoorData placingDoor;
+        readonly HashSet<DoorData> skippedDoors = new HashSet<DoorData>();
         TextMeshProUGUI cancelButtonText;
-        string pendingKind = DoorData.Door;  // door or stairs for the connector being placed
+        string pendingKind = DoorData.Door;
         Mode mode = Mode.Viewing;
         bool transitioning;
-        bool busy;                           // exporting / importing
-        bool dirty;                          // unsaved changes in the open project
-        readonly List<string> sessionFiles = new List<string>(); // files created since the last save
+        bool busy;
+        bool dirty;
+        readonly List<string> sessionFiles = new List<string>();
         bool creatorMode = true;
         float sensitivity = 1f;
 
         bool CanEdit { get { return creatorMode && project != null && !project.locked && !vrMode; } }
 
-        // ---- VR ----
         class VrDoor
         {
             public DoorData door;
@@ -466,30 +430,25 @@ namespace Viewer360
         Sprite vrIcon, screenIcon, ringSprite;
         GameObject sensitivityBlock, vrSeparationBlock, vrFovBlock, layoutTile, barLayoutIcon;
 
-        // ---- scene objects ----
         Camera cam;
         Material sphereMaterial;
         MeshRenderer sphereRenderer;
         Texture2D currentTexture;
         float yaw, pitch;
 
-        // ---- input ----
         bool dragging;
         int dragFingerId = -1;
         Vector2 lastPointer;
         float lastPinchDistance;
-        // home page swipe (Client <-> Creator)
-        bool swipeActive;         // finger down on the home screen
-        bool swipeHorizontal;     // locked into a horizontal page drag
+        bool swipeActive;
+        bool swipeHorizontal;
         bool pageAnimating;
         Vector2 swipeStart;
         float swipeStartTime;
-        float pagerX;             // current horizontal position of the two-page strip (canvas units)
+        float pagerX;
 
-        // ---- fonts ----
         TMP_FontAsset regularFont, strongFont;
 
-        // ---- UI ----
         CanvasScaler scaler;
         GraphicRaycaster raycaster;
         RectTransform canvasRoot;
@@ -499,20 +458,20 @@ namespace Viewer360
 
         GameObject viewerRoot;
         RectTransform doorLayer;
-        bool nightMode;                      // show night photos where a room has one
-        RectTransform topBar;                // round buttons at the top right
+        bool nightMode;
+        RectTransform topBar;
         GameObject dayNightButton;
         Image sunImage, moonImage;
-        CanvasGroup doorGroup;               // fades the door icons when the camera is still
+        CanvasGroup doorGroup;
         float lastLookTime, lastYaw, lastPitch, lastFov;
         GameObject menuButton;
         RectTransform menuPanelRect;
         GameObject menuPanel;
         CanvasGroup menuGroup;
-        bool menuOpen;            // target state; the panel animates toward it
-        float menuOpenAnim;       // 0 closed .. 1 open (drop-down)
-        bool menuExpanded;        // wide grid view of rooms
-        float menuWidth = 700f;   // current animated width
+        bool menuOpen;
+        float menuOpenAnim;
+        bool menuExpanded;
+        float menuWidth = 700f;
         RectTransform expandIcon;
         ScrollRect roomListScroll;
         LayoutElement headerLayout;
@@ -536,7 +495,6 @@ namespace Viewer360
         TextMeshProUGUI emptyStateText;
 
         GameObject homeScreen;
-        // Two home pages side by side: [0] Client (left), [1] Creator (right).
         class HomePageUI
         {
             public bool creator;
@@ -547,8 +505,8 @@ namespace Viewer360
             public TextMeshProUGUI emptyText;
         }
         readonly HomePageUI[] homePages = new HomePageUI[2];
-        RectTransform pagerViewport;  // clips the pages to the screen
-        RectTransform pager;          // holds both pages, moves left/right
+        RectTransform pagerViewport;
+        RectTransform pager;
         RectTransform modeIndicator;
         TextMeshProUGUI clientLabel, creatorLabel;
         Image clientIcon, creatorIcon;
@@ -560,13 +518,12 @@ namespace Viewer360
         RectTransform openDialogBox;
         Texture2D newProjectThumb;
 
-        // ---- thumbnail crop editor (fixed square, the photo moves and zooms under it) ----
         Texture2D cropTex;
         RawImage cropImage;
         RectTransform cropStage, cropSquare;
         RectTransform[] cropShades;
         float cropZoom = 1f;
-        Vector2 cropOffset;              // photo center relative to the square center, canvas units
+        Vector2 cropOffset;
         float cropPinchDist;
         Vector2 cropLastPos;
         bool cropDragging;
@@ -577,7 +534,6 @@ namespace Viewer360
         float hintHideTime = -1f;
         Image fade;
 
-        // ---- generated art ----
         Sprite circleSprite, roundedSprite;
         Sprite doorIcon, stairsIcon, penIcon, dotsIcon, personIcon, creatorModeIcon, menuIcon, chevronIcon;
         Sprite homeIcon, exportIcon, plusIcon, layoutIcon;
@@ -585,8 +541,8 @@ namespace Viewer360
         Sprite sunIcon, moonIcon;
         Image reticleImage;
         Texture2D gradientTexture;
-        Texture2D radialTexture;             // clear in the middle, solid at the edge
-        const float RoundedSpriteRadius = 40f; // corner radius in the rounded sprite, in pixels
+        Texture2D radialTexture;
+        const float RoundedSpriteRadius = 40f;
         const float CircleSpriteRadius = 64f;
 
         readonly List<Marker> markers = new List<Marker>();
@@ -600,10 +556,6 @@ namespace Viewer360
             if (sphereShader == null) sphereShader = Shader.Find("Universal Render Pipeline/Unlit");
         }
 #endif
-
-        // =====================================================================
-        // Setup
-        // =====================================================================
 
         void Awake()
         {
@@ -623,7 +575,6 @@ namespace Viewer360
             ShowHome();
         }
 
-        // Picks fonts by name so the exact file names don't matter.
         void LoadFonts()
         {
             Font inter = null, interBold = null, cairo = null, cairoBold = null, other = null, otherBold = null;
@@ -637,7 +588,6 @@ namespace Viewer360
                 else if (other == null) other = f;
             }
 
-            // Cairo has Arabic letters; it backs up Inter for any letter Inter lacks.
             TMP_FontAsset arabic = MakeFontAsset(cairo, null);
             TMP_FontAsset arabicBold = MakeFontAsset(cairoBold, null) ?? arabic;
             regularFont = MakeFontAsset(inter ?? other, arabic);
@@ -676,7 +626,6 @@ namespace Viewer360
             cam.clearFlags = CameraClearFlags.SolidColor;
             cam.backgroundColor = Color.black;
 
-            // Post-processing (tonemapping, bloom...) would change the photo's colors.
             var urpData = cam.GetComponent<UniversalAdditionalCameraData>();
             if (urpData != null) urpData.renderPostProcessing = false;
         }
@@ -702,19 +651,17 @@ namespace Viewer360
             sphereRenderer.enabled = false;
         }
 
-        // Sphere seen from the inside, with equirectangular UVs.
-        // The image's horizontal center faces +Z, and the image is not mirrored.
         static Mesh BuildInwardSphere(float radius, int latSegments, int lonSegments)
         {
-            int cols = lonSegments + 1; // duplicate column at u = 1 so there is no seam
+            int cols = lonSegments + 1;
             var verts = new Vector3[(latSegments + 1) * cols];
             var uvs = new Vector2[verts.Length];
             for (int i = 0; i <= latSegments; i++)
             {
-                float theta = Mathf.PI * i / latSegments; // 0 at top
+                float theta = Mathf.PI * i / latSegments;
                 for (int j = 0; j <= lonSegments; j++)
                 {
-                    float phi = -Mathf.PI + 2f * Mathf.PI * j / lonSegments; // 0 = forward (+Z), +90deg = right (+X)
+                    float phi = -Mathf.PI + 2f * Mathf.PI * j / lonSegments;
                     verts[i * cols + j] = radius * new Vector3(
                         Mathf.Sin(theta) * Mathf.Sin(phi),
                         Mathf.Cos(theta),
@@ -723,8 +670,6 @@ namespace Viewer360
                 }
             }
 
-            // Decide winding once from an equator quad: Unity front faces have
-            // cross(b - a, c - a) pointing at the viewer, and the viewer is at the center.
             int ei = latSegments / 2;
             Vector3 A = verts[ei * cols], B = verts[ei * cols + 1], C = verts[(ei + 1) * cols];
             bool flip = Vector3.Dot(Vector3.Cross(B - A, C - A), (A + B + C) / 3f) > 0f;
@@ -757,20 +702,15 @@ namespace Viewer360
             go.AddComponent<StandaloneInputModule>();
         }
 
-        // =====================================================================
-        // Update loop
-        // =====================================================================
-
         void Update()
         {
-            // Portrait and landscape each get their own reference size, so UI stays the same physical size.
             bool landscape = Screen.width > Screen.height;
             Vector2 reference = landscape ? new Vector2(1920, 1080) : new Vector2(1080, 1920);
             if (scaler.referenceResolution != reference) scaler.referenceResolution = reference;
 
             UpdateSafeArea();
 
-            if (Input.GetKeyDown(KeyCode.Escape)) OnBackPressed(); // Android back button
+            if (Input.GetKeyDown(KeyCode.Escape)) OnBackPressed();
             HandleKeys();
 
             if (cropTex != null) HandleCropInput();
@@ -795,7 +735,6 @@ namespace Viewer360
                 FadeDoorIcons();
             }
 
-            // Mode switch indicator: follows the finger while dragging, otherwise eases to the mode.
             if (!swipeHorizontal && !pageAnimating)
             {
                 float target = creatorMode ? 1f : 0f;
@@ -815,8 +754,6 @@ namespace Viewer360
             }
         }
 
-        // Door icons: normal while looking around, then after a few still seconds
-        // they fade until they are barely visible (still tappable).
         void FadeDoorIcons()
         {
             bool looking = dragging || !Mathf.Approximately(yaw, lastYaw) || !Mathf.Approximately(pitch, lastPitch) ||
@@ -825,7 +762,7 @@ namespace Viewer360
             lastPitch = pitch;
             lastFov = cam.fieldOfView;
             if (looking || mode != Mode.Viewing) lastLookTime = Time.unscaledTime;
-            if (IsPC) { doorGroup.alpha = 1f; return; } // PC: each icon shows on hover instead (LateUpdate)
+            if (IsPC) { doorGroup.alpha = 1f; return; }
             float target = Time.unscaledTime - lastLookTime < doorVisibleSeconds ? 1f : doorStillAlpha;
             float speed = target > doorGroup.alpha ? doorFadeInSpeed : doorFadeOutSpeed;
             doorGroup.alpha = Mathf.MoveTowards(doorGroup.alpha, target, Time.unscaledDeltaTime * speed);
@@ -856,7 +793,6 @@ namespace Viewer360
                 RectTransformUtility.ScreenPointToLocalPointInRectangle(doorLayer, screen, null, out local);
                 m.rect.anchoredPosition = local;
                 m.button.interactable = mode == Mode.Viewing && !transitioning;
-                // PC: invisible until the mouse is over it (all visible while placing doors).
                 float want = 1f;
                 if (IsPC && mode == Mode.Viewing)
                 {
@@ -877,7 +813,6 @@ namespace Viewer360
 
         static bool Key(KeyCode k) { return Input.GetKeyDown(k); }
 
-        // PC keyboard shortcuts.
         void HandleKeys()
         {
             if (!IsPC || Typing() || openDialog != null || transitioning || busy) return;
@@ -924,7 +859,6 @@ namespace Viewer360
             else if (plus) cam.fieldOfView = Mathf.Clamp(cam.fieldOfView - 5f, minFov, maxFov);
             else if (minus) cam.fieldOfView = Mathf.Clamp(cam.fieldOfView + 5f, minFov, maxFov);
 
-            // Arrow keys look around.
             float h = (Input.GetKey(KeyCode.RightArrow) ? 1f : 0f) - (Input.GetKey(KeyCode.LeftArrow) ? 1f : 0f);
             float v = (Input.GetKey(KeyCode.UpArrow) ? 1f : 0f) - (Input.GetKey(KeyCode.DownArrow) ? 1f : 0f);
             if ((h != 0f || v != 0f) && !layoutOpen)
@@ -947,7 +881,7 @@ namespace Viewer360
             if (openDialog != null)
             {
                 CloseDialog();
-                if (mode == Mode.Viewing) DiscardPendingRoom(); // backed out of "Where is this room?"
+                if (mode == Mode.Viewing) DiscardPendingRoom();
                 return;
             }
             if (project == null) return;
@@ -1017,7 +951,6 @@ namespace Viewer360
             }
             else
             {
-                // Two fingers: pinch to zoom.
                 dragging = false;
                 dragFingerId = -1;
                 Touch a = Input.GetTouch(0), b = Input.GetTouch(1);
@@ -1029,7 +962,6 @@ namespace Viewer360
             }
         }
 
-        // Home screen: two pages side by side (Client left, Creator right) that follow the finger.
         void HandleHomeSwipe()
         {
             bool down = false, held = false, up = false;
@@ -1074,11 +1006,11 @@ namespace Viewer360
                     if (Mathf.Abs(d.x) > Mathf.Abs(d.y))
                     {
                         swipeHorizontal = true;
-                        foreach (HomePageUI page in homePages) page.scroll.vertical = false; // pages move sideways only
+                        foreach (HomePageUI page in homePages) page.scroll.vertical = false;
                     }
                     else
                     {
-                        swipeActive = false; // vertical: let the list scroll
+                        swipeActive = false;
                         return;
                     }
                 }
@@ -1089,7 +1021,6 @@ namespace Viewer360
                 float scale = canvasRoot.localScale.x > 0f ? canvasRoot.localScale.x : 1f;
                 float width = PageWidth();
                 float x = PageBase(creatorMode) + d.x / scale;
-                // Rubber band past the outer edges.
                 if (x > 0f) x *= 0.25f;
                 if (x < -width) x = -width + (x + width) * 0.25f;
                 SetPagerX(x);
@@ -1107,10 +1038,10 @@ namespace Viewer360
             if (!wasHorizontal) return;
 
             float width = PageWidth();
-            float moved = pagerX - PageBase(creatorMode); // + = toward Client (left), - = toward Creator
+            float moved = pagerX - PageBase(creatorMode);
             float elapsed = Mathf.Max(0.01f, Time.unscaledTime - swipeStartTime);
             bool towardOther = creatorMode ? moved > 0f : moved < 0f;
-            bool flick = Mathf.Abs(moved) / elapsed > width * 1.5f; // fast short swipe
+            bool flick = Mathf.Abs(moved) / elapsed > width * 1.5f;
             bool commit = released && towardOther && (Mathf.Abs(moved) > width * 0.25f || flick);
             StartCoroutine(SlidePage(commit ? !creatorMode : creatorMode));
         }
@@ -1121,18 +1052,16 @@ namespace Viewer360
             return w > 1f ? w : 1080f;
         }
 
-        // Pager x for each page: Client page at 0, Creator page one width to the right.
         float PageBase(bool creator) { return creator ? -PageWidth() : 0f; }
 
         void SetPagerX(float x)
         {
             pagerX = x;
             pager.anchoredPosition = new Vector2(x, 0f);
-            modeAnim = Mathf.Clamp01(-x / PageWidth()); // switch indicator follows the pages
+            modeAnim = Mathf.Clamp01(-x / PageWidth());
             ApplyModeVisuals();
         }
 
-        // Places the two pages next to each other (called on resize).
         void LayoutPages()
         {
             float width = PageWidth();
@@ -1153,7 +1082,7 @@ namespace Viewer360
             const float duration = 0.22f;
             for (float t = 0f; t < duration; t += Time.unscaledDeltaTime)
             {
-                float e = 1f - Mathf.Pow(1f - t / duration, 3f); // ease out
+                float e = 1f - Mathf.Pow(1f - t / duration, 3f);
                 SetPagerX(Mathf.Lerp(from, to, e));
                 yield return null;
             }
@@ -1161,7 +1090,6 @@ namespace Viewer360
             pageAnimating = false;
         }
 
-        // Drag moves the photo with the finger: one screen height = one field of view.
         void Look(Vector2 deltaPixels)
         {
             float degPerPixel = cam.fieldOfView / Screen.height * sensitivity;
@@ -1175,7 +1103,6 @@ namespace Viewer360
             cam.fieldOfView = Mathf.Clamp(cam.fieldOfView + deltaFov, minFov, maxFov);
         }
 
-        // Only our own canvas counts as UI, so other canvases in the scene can't block dragging.
         bool IsOverOwnUI(Vector2 screenPos)
         {
             if (EventSystem.current == null) return false;
@@ -1185,10 +1112,6 @@ namespace Viewer360
             return raycastResults.Count > 0;
         }
 
-        // =====================================================================
-        // Creator / Client mode
-        // =====================================================================
-
         void SetCreatorMode(bool creator)
         {
             if (creatorMode == creator) return;
@@ -1197,7 +1120,6 @@ namespace Viewer360
             PlayerPrefs.Save();
         }
 
-        // Tapping the switch: same slide as swiping.
         void SwitchModeAnimated(bool creator)
         {
             if (creator == creatorMode || pageAnimating || swipeHorizontal) return;
@@ -1215,16 +1137,12 @@ namespace Viewer360
             creatorLabel.color = creatorIcon.color = Color.Lerp(off, on, t);
         }
 
-        // =====================================================================
-        // Home screen & projects
-        // =====================================================================
-
         void ShowHome()
         {
             CloseProject();
             homeScreen.SetActive(true);
             viewerRoot.SetActive(false);
-            LayoutPages(); // place both pages and show the current mode's page
+            LayoutPages();
             RefreshProjectList();
             ShowTutorial("home",
                 T("Welcome to {0}. Make 360° tours of your interiors and share them with your clients.", AppTitle),
@@ -1233,7 +1151,6 @@ namespace Viewer360
                 "Tap the globe at the top right to switch between English and Arabic.");
         }
 
-        // Fills both pages. Each thumbnail is loaded once and shared by the two cards.
         void RefreshProjectList()
         {
             foreach (HomePageUI page in homePages)
@@ -1270,12 +1187,11 @@ namespace Viewer360
             var bg = card.gameObject.AddComponent<Image>();
             Round(bg, 36f);
             bg.color = CardColor;
-            card.gameObject.AddComponent<Mask>().showMaskGraphic = true; // clips the thumbnail to rounded corners
+            card.gameObject.AddComponent<Mask>().showMaskGraphic = true;
             var btn = card.gameObject.AddComponent<Button>();
             btn.targetGraphic = bg;
             btn.onClick.AddListener(() => OpenProject(captured));
 
-            // Thumbnail fills the card (project thumbnail, else the first room's), cropped to square.
             var thumbRt = NewRect("Thumbnail", card);
             Stretch(thumbRt);
             if (tex != null)
@@ -1296,7 +1212,6 @@ namespace Viewer360
                 img.raycastTarget = false;
             }
 
-            // Navy gradient: solid at the bottom, clear at the middle.
             var grad = NewRect("Gradient", card).gameObject.AddComponent<RawImage>();
             grad.texture = gradientTexture;
             grad.color = GradientColor;
@@ -1306,7 +1221,6 @@ namespace Viewer360
             grt.anchorMax = new Vector2(1f, 0.55f);
             grt.offsetMin = grt.offsetMax = Vector2.zero;
 
-            // Name at the top, rooms in the middle, date at the bottom.
             string when = new DateTime(Math.Max(p.modifiedTicks, p.createdTicks), DateTimeKind.Utc).ToLocalTime().ToString(arabic ? "d/M/yyyy" : "d MMM yyyy");
             CardLine(card, p.name, 34, true, Color.white, 112f, 52f);
             CardLine(card, T(p.rooms.Count == 1 ? "{0} room" : "{0} rooms", p.rooms.Count), 26, false, new Color(1, 1, 1, 0.85f), 72f, 38f);
@@ -1399,7 +1313,6 @@ namespace Viewer360
             lrt.offsetMin = new Vector2(40, -330);
             lrt.offsetMax = new Vector2(-40, -270);
 
-            // Square preview, rounded like the cards.
             var previewFrame = NewRect("Preview", box);
             previewFrame.anchorMin = previewFrame.anchorMax = previewFrame.pivot = new Vector2(0, 1);
             previewFrame.sizeDelta = new Vector2(330, 330);
@@ -1420,7 +1333,7 @@ namespace Viewer360
             crt.anchoredPosition = new Vector2(-40, -459);
             choose.onClick.AddListener(() => PickImage(path =>
             {
-                if (preview == null) return; // dialog was closed while picking
+                if (preview == null) return;
                 Texture2D src = LoadTexture(path, 2048);
                 if (src == null) { ShowHint("Could not open that image. Try a JPG or PNG.", 4f); return; }
                 if (newProjectThumb != null) Destroy(newProjectThumb);
@@ -1456,11 +1369,10 @@ namespace Viewer360
                 }));
             EndDialog();
             input.Select();
-            input.ActivateInputField(); // opens the phone / tablet keyboard
+            input.ActivateInputField();
             input.ActivateInputField();
         }
 
-        // Writes thumb.jpg (square). Returns its file name, or null on failure.
         string WriteProjectThumbnail(ProjectData p, string imagePath)
         {
             Texture2D src = LoadTexture(imagePath, 2048);
@@ -1495,7 +1407,6 @@ namespace Viewer360
                 return;
             }
             if (NativeFilePicker.IsFilePickerBusy()) return;
-            // Any file type: chat apps often rename project files, so the content is checked instead.
             string fileType = Application.platform == RuntimePlatform.IPhonePlayer ? "public.data" : "*/*";
             NativeFilePicker.PickFile(path =>
             {
@@ -1509,7 +1420,7 @@ namespace Viewer360
             busy = true;
             ShowHint("Importing...", -1f);
             yield return null;
-            yield return null; // let the hint draw before the heavy work
+            yield return null;
 
             string message;
             try
@@ -1569,10 +1480,6 @@ namespace Viewer360
                 ShowHint(success ? "Project exported." : "Export cancelled.", 3f);
             });
         }
-
-        // =====================================================================
-        // Export choice: project file or a single web page (no VR, no Layout).
-        // =====================================================================
 
         void ChooseExport(ProjectData p)
         {
@@ -1721,7 +1628,6 @@ go(P.start,false);
 
         static string Num(float v) { return v.ToString("0.#####", System.Globalization.CultureInfo.InvariantCulture); }
 
-        // maxWidth 0 keeps the original photo files.
         IEnumerator HtmlExportRoutine(ProjectData p, int maxWidth)
         {
             if (busy) yield break;
@@ -1836,10 +1742,6 @@ go(P.start,false);
             return "data:" + mime + ";base64," + Convert.ToBase64String(bytes);
         }
 
-        // =====================================================================
-        // Opening / closing a project. Changes are kept in memory until Save.
-        // =====================================================================
-
         void OpenProject(ProjectData p)
         {
             CloseProject();
@@ -1867,7 +1769,6 @@ go(P.start,false);
             if (first != null) StartCoroutine(EnterRoom(first, null, null));
         }
 
-        // Does not save: the caller decides (see RequestGoHome).
         void CloseProject()
         {
             if (project == null) return;
@@ -1934,13 +1835,11 @@ go(P.start,false);
             }
         }
 
-        // Deletes files created since the last save. The in-memory project is thrown away
-        // and the home screen reloads the saved version from disk.
         void DiscardChanges()
         {
             foreach (string f in sessionFiles)
             {
-                try { if (File.Exists(f)) File.Delete(f); } catch { /* ignore */ }
+                try { if (File.Exists(f)) File.Delete(f); } catch {  }
             }
             sessionFiles.Clear();
             dirty = false;
@@ -1948,7 +1847,6 @@ go(P.start,false);
 
         void MarkDirty() { dirty = true; }
 
-        // Used for home-screen edits (rename, thumbnail), which save right away.
         void TrySave(ProjectData p)
         {
             try { ProjectStore.Save(p); }
@@ -1976,16 +1874,11 @@ go(P.start,false);
             return null;
         }
 
-        // =====================================================================
-        // Room flow
-        // =====================================================================
-
         void OnAddRoomPressed()
         {
             if (!CanEdit || mode != Mode.Viewing || transitioning || busy) return;
             SetMenuOpen(false);
 
-            // Other rooms on this floor: ask for a new photo or a link to one of them.
             if (currentRoom != null && rooms.Exists(r => r != currentRoom && r.data.floorId == currentRoom.data.floorId))
             {
                 ShowActionSheet("Add room",
@@ -2007,14 +1900,12 @@ go(P.start,false);
 
                 if (currentRoom == null)
                 {
-                    // First room: ground floor, just show it.
                     room.data.floorId = project.floors[0].id;
                     AddRoom(room);
                     StartCoroutine(EnterRoom(room, null, null));
                 }
                 else
                 {
-                    // Next rooms: ask which floor and door or stairs, then place it in the current room.
                     pendingRoom = room;
                     pendingIsExisting = false;
                     ShowRoomPlacementDialog(room, currentRoom.data.floorId, DoorData.Door);
@@ -2025,7 +1916,7 @@ go(P.start,false);
         void DiscardPendingRoom()
         {
             if (pendingRoom == null) return;
-            if (!pendingIsExisting) DeleteRoomFiles(pendingRoom); // never delete a room that is in the project
+            if (!pendingIsExisting) DeleteRoomFiles(pendingRoom);
             pendingRoom = null;
             pendingIsExisting = false;
             RefreshUI();
@@ -2037,11 +1928,9 @@ go(P.start,false);
             return f != null ? f.name : "";
         }
 
-        // Pick a room that is already in the project to connect from the current room.
         void ShowExistingRoomPicker()
         {
             if (!CanEdit || currentRoom == null) return;
-            // Only rooms on the same floor can be connected this way.
             var others = rooms.FindAll(r => r != currentRoom && r.data.floorId == currentRoom.data.floorId);
             if (others.Count == 0) { AddNewRoom(); return; }
             ShowRoomPicker("Pick a room", others,
@@ -2050,7 +1939,6 @@ go(P.start,false);
                 new SheetAction("Cancel", NeutralColor, CloseDialog));
         }
 
-        // Scrolling list of rooms (thumbnail, name, a second line) with buttons under it.
         void ShowRoomPicker(string title, List<Room> list, Func<Room, string> subtitle, Action<Room> onPick, params SheetAction[] buttons)
         {
             const float rowH = 136f, gap = 16f;
@@ -2063,7 +1951,7 @@ go(P.start,false);
             viewport.offsetMin = new Vector2(40, -125f - listH);
             viewport.offsetMax = new Vector2(-40, -125f);
             viewport.gameObject.AddComponent<RectMask2D>();
-            viewport.gameObject.AddComponent<Image>().color = new Color(0, 0, 0, 0); // catches drags
+            viewport.gameObject.AddComponent<Image>().color = new Color(0, 0, 0, 0);
 
             var content = NewRect("Content", viewport);
             content.anchorMin = new Vector2(0, 1);
@@ -2134,7 +2022,6 @@ go(P.start,false);
             EndDialog();
         }
 
-        // Door or stairs to an existing room on the same floor.
         void ShowLinkKindDialog(Room target, string kind)
         {
             bool isDoor = kind == DoorData.Door;
@@ -2171,10 +2058,9 @@ go(P.start,false);
 
         string NextFloorName()
         {
-            return "Floor " + project.floors.Count; // Ground floor, Floor 1, Floor 2...
+            return "Floor " + project.floors.Count;
         }
 
-        // "Where is this room?": floor chips (+ Add floor) and Door / Stairs.
         void ShowRoomPlacementDialog(Room room, string floorId, string kind)
         {
             const int cols = 3;
@@ -2183,7 +2069,6 @@ go(P.start,false);
             float chipsHeight = chipRows * chipH + (chipRows - 1) * gap;
             float height = 130f + 56f + chipsHeight + 36f + 56f + 104f + 36f + 152f;
 
-            // Only stairs lead to another floor: a door keeps the new room on the current floor.
             string currentFloor = currentRoom != null ? currentRoom.data.floorId : project.floors[0].id;
             bool isDoor = kind == DoorData.Door;
             if (isDoor) floorId = currentFloor;
@@ -2247,7 +2132,6 @@ go(P.start,false);
             EndDialog();
         }
 
-        // Gray and unclickable.
         static void SetDisabled(Button button)
         {
             button.interactable = false;
@@ -2277,7 +2161,7 @@ go(P.start,false);
         {
             var btn = MakePillButton(parent, label, selected ? AccentColor : NeutralColor, 104f, onClick, 32f);
             var text = btn.GetComponentInChildren<TextMeshProUGUI>();
-            text.rectTransform.offsetMin = new Vector2(70, text.rectTransform.offsetMin.y); // room for the icon
+            text.rectTransform.offsetMin = new Vector2(70, text.rectTransform.offsetMin.y);
             var iconRt = NewRect("Icon", btn.transform);
             iconRt.anchorMin = iconRt.anchorMax = new Vector2(0.5f, 0.5f);
             iconRt.sizeDelta = new Vector2(60, 60);
@@ -2315,7 +2199,6 @@ go(P.start,false);
             MarkDirty();
         }
 
-        // No project thumbnail yet: use this room's photo.
         void EnsureProjectThumbnail(RoomData data)
         {
             if (!string.IsNullOrEmpty(project.thumbFile) || string.IsNullOrEmpty(data.imageFile)) return;
@@ -2325,7 +2208,6 @@ go(P.start,false);
             if (WriteProjectThumbnail(project, imgPath) != null && !existed) sessionFiles.Add(thumbPath);
         }
 
-        // Rooms made in Layout start without a photo.
         Room CreateEmptyRoom(string floorId)
         {
             var data = new RoomData { id = ProjectStore.NewId(), name = NextRoomName(), floorId = floorId };
@@ -2350,8 +2232,6 @@ go(P.start,false);
             return a.data.doors.Exists(d => d.targetRoomId == b.data.id) || b.data.doors.Exists(d => d.targetRoomId == a.data.id);
         }
 
-        // Layout line: a real door both ways, placed in the 360 photo later.
-        // Rooms on different floors are joined by stairs.
         void ConnectRooms(Room a, Room b)
         {
             if (a == b) return;
@@ -2363,7 +2243,6 @@ go(P.start,false);
             MarkDirty();
         }
 
-        // Removing a line removes the doors both ways.
         void DisconnectRooms(Room a, Room b)
         {
             a.data.doors.RemoveAll(d => d.targetRoomId == b.data.id);
@@ -2372,8 +2251,6 @@ go(P.start,false);
             RebuildMarkers();
         }
 
-        // Removes the room and every door leading to it. Files saved before stay on disk until the
-        // next save + open (CleanUnreferenced), so Discard can still bring the room back.
         void DeleteRoom(Room room)
         {
             foreach (Room r in rooms) r.data.doors.RemoveAll(d => d.targetRoomId == room.data.id);
@@ -2384,7 +2261,7 @@ go(P.start,false);
                 string path = ProjectStore.FileOf(project, f);
                 if (path != null && sessionFiles.Contains(path))
                 {
-                    try { if (File.Exists(path)) File.Delete(path); } catch { /* ignore */ }
+                    try { if (File.Exists(path)) File.Delete(path); } catch {  }
                     sessionFiles.Remove(path);
                 }
             }
@@ -2414,7 +2291,6 @@ go(P.start,false);
                 bool existing = pendingIsExisting;
                 pendingRoom = null;
                 pendingIsExisting = false;
-                // A line drawn in Layout may already have made this door: give it its spot.
                 DoorData waiting = existing ? currentRoom.data.doors.Find(d => d.unplaced && d.targetRoomId == newRoom.data.id) : null;
                 if (waiting != null) { waiting.Direction = dir; waiting.unplaced = false; waiting.kind = pendingKind; }
                 else currentRoom.data.doors.Add(new DoorData { targetRoomId = newRoom.data.id, kind = pendingKind, Direction = dir });
@@ -2444,7 +2320,6 @@ go(P.start,false);
         {
             if (mode == Mode.PlacingReturnDoor)
             {
-                // Later: keep the door unplaced and ask again on the next visit.
                 if (placingDoor != null) skippedDoors.Add(placingDoor);
                 placingDoor = null;
                 returnTargetRoom = null;
@@ -2483,8 +2358,6 @@ go(P.start,false);
             StartCoroutine(EnterRoom(room, null, null));
         }
 
-        // Asks the creator to place the next door in this room that has no spot yet.
-        // Returns false (and goes back to viewing) when there is none left.
         bool StartNextDoorPlacement()
         {
             if (CanEdit && currentRoom != null)
@@ -2512,7 +2385,6 @@ go(P.start,false);
             return false;
         }
 
-        // cameThrough: the door/stairs used to get here (null when jumping from the menu).
         IEnumerator EnterRoom(Room room, Room cameFrom, DoorData cameThrough)
         {
             transitioning = true;
@@ -2536,23 +2408,20 @@ go(P.start,false);
             }
 
             pitch = 0f;
-            if (cameFrom == null) yaw = 0f; // jumping from the list starts facing forward
+            if (cameFrom == null) yaw = 0f;
             roomStartYaw = yaw;
             vrAlign = true;
             cam.fieldOfView = defaultFov;
             hintBox.SetActive(false);
 
-            // Came through a door and the new room has no way back yet: place the return door now.
-            // View-only users never enter edit mode.
             skippedDoors.Clear();
             if (CanEdit && cameFrom != null && currentRoom == room && !room.data.doors.Exists(d => d.targetRoomId == cameFrom.data.id))
             {
-                // The way back is the same kind: door -> door, stairs -> stairs.
                 string kind = cameThrough != null && cameThrough.IsStairs ? DoorData.Stairs : DoorData.Door;
                 room.data.doors.Add(new DoorData { targetRoomId = cameFrom.data.id, kind = kind, unplaced = true });
                 MarkDirty();
             }
-            if (currentRoom == room) StartNextDoorPlacement(); // doors drawn in Layout, or the way back
+            if (currentRoom == room) StartNextDoorPlacement();
 
             RebuildMarkers();
             RefreshMenu();
@@ -2580,7 +2449,6 @@ go(P.start,false);
             ShowTutorial(CanEdit ? "viewer.creator" : "viewer.client", steps.ToArray());
         }
 
-        // First-time tips, one popup per step. "Skip tutorial" turns all of them off.
         void ShowTutorial(string id, params string[] steps)
         {
             if (vrMode || openDialog != null || steps.Length == 0) return;
@@ -2613,11 +2481,6 @@ go(P.start,false);
             }
             fade.color = new Color(0f, 0f, 0f, to);
         }
-
-        // =====================================================================
-        // VR: split screen for a phone headset, head tracking with the gyro,
-        // look at a door to go through it, look down to face the start view again.
-        // =====================================================================
 
         bool VrAvailable
         {
@@ -2683,7 +2546,6 @@ go(P.start,false);
         {
             if (rightEye != null) return;
 
-            // Clears the whole screen to black; the two eyes draw on top of it.
             vrBackCam = new GameObject("VR Background").AddComponent<Camera>();
             vrBackCam.cullingMask = 0;
             vrBackCam.clearFlags = CameraClearFlags.SolidColor;
@@ -2691,7 +2553,6 @@ go(P.start,false);
             vrBackCam.depth = cam.depth - 1f;
             vrBackCam.gameObject.SetActive(false);
 
-            // The main camera is the left eye, this one the right eye.
             rightEye = new GameObject("VR Right Eye").AddComponent<Camera>();
             rightEye.CopyFrom(cam);
             rightEye.transform.SetParent(cam.transform, false);
@@ -2706,7 +2567,6 @@ go(P.start,false);
             }
             rightEye.gameObject.SetActive(false);
 
-            // Dot and loading ring, floating in front of the eyes so both see it.
             var hud = new GameObject("VR Dot", typeof(RectTransform));
             hud.transform.SetParent(cam.transform, false);
             var canvas = hud.AddComponent<Canvas>();
@@ -2742,7 +2602,6 @@ go(P.start,false);
             vrDoorRoot.SetActive(false);
         }
 
-        // Door icon in the 3D scene (both eyes see it). Shows only when looked at.
         void AddVrDoor(DoorData door, Room target)
         {
             Vector3 dir = door.Direction.normalized;
@@ -2770,7 +2629,6 @@ go(P.start,false);
             vrDoors.Add(new VrDoor { door = door, sprite = sr, label = label });
         }
 
-        // Heading (degrees around the vertical) the view faces; looking straight down or up uses the top of the head.
         static float Heading(Quaternion q)
         {
             Vector3 f = q * Vector3.forward;
@@ -2784,7 +2642,6 @@ go(P.start,false);
             float now = Time.unscaledTime;
             float dt = Time.unscaledDeltaTime;
 
-            // Head tracking (phone held sideways, home button on the right).
             if (GyroOn)
             {
                 Quaternion raw = Quaternion.Euler(90f, 90f, 0f) * (Input.gyro.attitude * new Quaternion(0f, 0f, 1f, 0f));
@@ -2800,20 +2657,17 @@ go(P.start,false);
                 cam.transform.rotation = Quaternion.Euler(pitch, yaw, 0f);
             }
 
-            // Two views side by side; the slider moves them apart or together.
             float w = Mathf.Min(vrSeparation, 1f - vrSeparation);
             cam.rect = new Rect(0.5f - vrSeparation * 0.5f - w * 0.5f, 0f, w, 1f);
             rightEye.rect = new Rect(0.5f + vrSeparation * 0.5f - w * 0.5f, 0f, w, 1f);
             cam.fieldOfView = rightEye.fieldOfView = vrFov;
 
-            // Buttons show on a tap and hide again after 2 seconds.
             if (Input.touchCount > 0 || Input.GetMouseButton(0) || openDialog != null) vrUiTime = now;
             bool showUi = now - vrUiTime < 2f;
             topGroup.alpha = Mathf.MoveTowards(topGroup.alpha, showUi ? 1f : 0f, dt * 6f);
             topGroup.interactable = topGroup.blocksRaycasts = showUi;
             if (!showUi && menuOpen) SetMenuOpen(false);
 
-            // Gaze: doors fade in near the dot; holding still fills the ring.
             Vector3 fwd = cam.transform.forward;
             bool canGaze = mode == Mode.Viewing && !transitioning && openDialog == null && !menuOpen;
             DoorData looked = null;
@@ -2838,13 +2692,8 @@ go(P.start,false);
             }
         }
 
-        // =====================================================================
-        // Images
-        // =====================================================================
-
         static bool IsPC { get { return !Application.isMobilePlatform; } }
 
-        // Phones and tablets: the photo gallery. PC (and the Unity Editor): a file window.
         void PickImage(Action<string> onPicked)
         {
             if (IsPC)
@@ -2869,7 +2718,6 @@ go(P.start,false);
             return path;
         }
 
-        // Phones: share / save sheet. PC: a save window. Deletes the temp file afterwards.
         void SaveOrShare(string tempPath, string extension, Action<bool> done)
         {
             if (IsPC)
@@ -2897,7 +2745,6 @@ go(P.start,false);
             });
         }
 
-        // Copies the picked image into the project folder and makes a small thumbnail.
         Room CreateRoomFromFile(string pickedPath)
         {
             var data = new RoomData { id = ProjectStore.NewId(), name = NextRoomName() };
@@ -2905,8 +2752,6 @@ go(P.start,false);
             return ImportPhotoInto(room, pickedPath) ? room : null;
         }
 
-        // Copies a picked 360 photo into the project for this room and makes its thumbnail.
-        // New file names each time, so Discard can bring the old photo back.
         bool ImportPhotoInto(Room room, string pickedPath)
         {
             string imagePath = null, thumbPath = null;
@@ -2938,8 +2783,8 @@ go(P.start,false);
             catch (Exception e)
             {
                 Debug.LogError("[PanoramaViewer] Failed to import image: " + e);
-                try { if (imagePath != null && File.Exists(imagePath)) File.Delete(imagePath); } catch { /* ignore */ }
-                try { if (thumbPath != null && File.Exists(thumbPath)) File.Delete(thumbPath); } catch { /* ignore */ }
+                try { if (imagePath != null && File.Exists(imagePath)) File.Delete(imagePath); } catch {  }
+                try { if (thumbPath != null && File.Exists(thumbPath)) File.Delete(thumbPath); } catch {  }
                 return false;
             }
         }
@@ -2955,7 +2800,7 @@ go(P.start,false);
                 if (img != null && File.Exists(img)) File.Delete(img);
                 if (th != null && File.Exists(th)) File.Delete(th);
             }
-            catch { /* ignore */ }
+            catch {  }
         }
 
         static Texture2D LoadTexture(string path, int maxSize)
@@ -2984,7 +2829,6 @@ go(P.start,false);
             return tex;
         }
 
-        // Scales the source to width x height, cropping the center if the aspect ratios differ.
         static Texture2D ResizeCrop(Texture2D source, int width, int height, bool mipmaps)
         {
             float srcAspect = (float)source.width / source.height;
@@ -3005,10 +2849,6 @@ go(P.start,false);
             RenderTexture.ReleaseTemporary(rt);
             return result;
         }
-
-        // =====================================================================
-        // Viewer UI updates
-        // =====================================================================
 
         void RefreshUI()
         {
@@ -3032,7 +2872,6 @@ go(P.start,false);
         {
             if (open && !menuOpen)
             {
-                // Open with the top section unfolded, or folded when the wide grid is showing.
                 SetHeaderOpen(!menuExpanded);
                 headerAnim = headerOpen ? 1f : 0f;
             }
@@ -3044,7 +2883,6 @@ go(P.start,false);
             }
         }
 
-        // Drop-down open/close (scales down from the top edge) and the widen/narrow animation.
         void AnimateMenu()
         {
             float target = menuOpen ? 1f : 0f;
@@ -3055,7 +2893,7 @@ go(P.start,false);
             {
                 SizeMenuTiles();
                 AnimateHeader();
-                float e = 1f - Mathf.Pow(1f - menuOpenAnim, 3f); // ease out
+                float e = 1f - Mathf.Pow(1f - menuOpenAnim, 3f);
                 menuPanelRect.localScale = new Vector3(1f, Mathf.Max(0.001f, e), 1f);
                 menuGroup.alpha = e;
                 menuGroup.interactable = menuGroup.blocksRaycasts = menuOpen;
@@ -3098,7 +2936,6 @@ go(P.start,false);
 
         void ShowHint(string message, float seconds)
         {
-            // In Layout, sit under the floor buttons so they stay visible.
             ((RectTransform)hintBox.transform).anchoredPosition = new Vector2(0, layoutOpen ? -330f : -180f);
             SetText(hintText, message);
             hintBox.SetActive(true);
@@ -3120,7 +2957,7 @@ go(P.start,false);
 
             foreach (DoorData door in currentRoom.data.doors)
             {
-                if (door.unplaced) continue; // no spot in the photo yet
+                if (door.unplaced) continue;
                 Room target = FindRoom(door.targetRoomId);
                 if (target == null) continue;
 
@@ -3135,7 +2972,6 @@ go(P.start,false);
                 DoorData captured = door;
                 button.onClick.AddListener(() => GoThroughDoor(captured));
 
-                // Name label in a dark pill so it reads on any photo.
                 var pill = NewRect("Label", rt);
                 pill.anchorMin = pill.anchorMax = new Vector2(0.5f, 0f);
                 pill.pivot = new Vector2(0.5f, 1f);
@@ -3171,13 +3007,11 @@ go(P.start,false);
                 return;
             }
 
-            // Group rooms by floor, in floor order.
             foreach (FloorData floor in project.floors)
             {
                 var floorRooms = rooms.FindAll(r => r.data.floorId == floor.id);
                 if (floorRooms.Count == 0) continue;
 
-                // Floor heading, with a pen to rename the floor (creator only).
                 FloorData capturedFloor = floor;
                 var headerRow = NewRect("Floor " + floor.name, roomListContent);
                 headerRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 64;
@@ -3215,7 +3049,7 @@ go(P.start,false);
                 room.data.name = newName;
                 MarkDirty();
                 RefreshRoomList();
-                RebuildMarkers(); // door labels show room names
+                RebuildMarkers();
             });
         }
 
@@ -3246,7 +3080,6 @@ go(P.start,false);
                 }));
         }
 
-        // Saves a new square thumbnail under a new file name, so Discard can undo it.
         void SetRoomThumbnail(Room room, Texture2D tex)
         {
             if (project == null || !rooms.Contains(room)) { Destroy(tex); return; }
@@ -3270,15 +3103,13 @@ go(P.start,false);
             }
         }
 
-        // Full-screen editor: a fixed square in the middle, the photo drags and zooms under it.
-        // Takes ownership of src. onDone gets a new 384x384 texture.
         void ShowCropEditor(Texture2D src, Action<Texture2D> onDone)
         {
             CloseDialog();
             var root = NewRect("CropEditor", dialogLayer);
             Stretch(root);
             var bg = root.gameObject.AddComponent<Image>();
-            bg.color = new Color(0, 0, 0, 1f); // blocks everything behind
+            bg.color = new Color(0, 0, 0, 1f);
             openDialog = root.gameObject;
 
             cropTex = src;
@@ -3297,7 +3128,6 @@ go(P.start,false);
             cropImage.raycastTarget = false;
             cropImage.rectTransform.anchorMin = cropImage.rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
 
-            // Dark shades around the square (top, bottom, left, right).
             cropShades = new RectTransform[4];
             for (int i = 0; i < 4; i++)
             {
@@ -3308,14 +3138,13 @@ go(P.start,false);
                 cropShades[i] = sh;
             }
 
-            // Frame layer matches the stage but sits above the shades.
             var overlay = NewRect("Frame", root);
             Stretch(overlay);
             overlay.offsetMin = cropStage.offsetMin;
             overlay.offsetMax = cropStage.offsetMax;
             cropSquare = NewRect("Square", overlay);
             cropSquare.anchorMin = cropSquare.anchorMax = new Vector2(0.5f, 0.5f);
-            for (int i = 0; i < 4; i++) // white frame
+            for (int i = 0; i < 4; i++)
             {
                 var edge = NewRect("Edge", cropSquare);
                 var img = edge.gameObject.AddComponent<Image>();
@@ -3372,7 +3201,6 @@ go(P.start,false);
             return Mathf.Max(100f, Mathf.Min(r.width - 80f, r.height - 40f, 1100f));
         }
 
-        // Photo scale (canvas units per texture pixel) so the photo always covers the square.
         float CropScale(float square)
         {
             return square / Mathf.Min(cropTex.width, cropTex.height) * cropZoom;
@@ -3399,15 +3227,14 @@ go(P.start,false);
             cropSquare.sizeDelta = new Vector2(sq, sq);
             cropSquare.anchoredPosition = Vector2.zero;
 
-            // Shades in root space: the square's corners relative to the stage center.
             var root = (RectTransform)cropStage.parent;
             Vector2 c = (Vector2)root.InverseTransformPoint(cropStage.TransformPoint(cropStage.rect.center));
             Rect rr = root.rect;
             float h = sq / 2f, big = 6000f;
-            SetShade(cropShades[0], new Vector2(rr.xMin - big, c.y + h), new Vector2(rr.xMax + big, rr.yMax + big)); // top
-            SetShade(cropShades[1], new Vector2(rr.xMin - big, rr.yMin - big), new Vector2(rr.xMax + big, c.y - h)); // bottom
-            SetShade(cropShades[2], new Vector2(rr.xMin - big, c.y - h), new Vector2(c.x - h, c.y + h));             // left
-            SetShade(cropShades[3], new Vector2(c.x + h, c.y - h), new Vector2(rr.xMax + big, c.y + h));             // right
+            SetShade(cropShades[0], new Vector2(rr.xMin - big, c.y + h), new Vector2(rr.xMax + big, rr.yMax + big));
+            SetShade(cropShades[1], new Vector2(rr.xMin - big, rr.yMin - big), new Vector2(rr.xMax + big, c.y - h));
+            SetShade(cropShades[2], new Vector2(rr.xMin - big, c.y - h), new Vector2(c.x - h, c.y + h));
+            SetShade(cropShades[3], new Vector2(c.x + h, c.y - h), new Vector2(rr.xMax + big, c.y + h));
         }
 
         static void SetShade(RectTransform rt, Vector2 min, Vector2 max)
@@ -3461,7 +3288,6 @@ go(P.start,false);
             }
             if (Application.isMobilePlatform) { cropDragging = false; return; }
 
-            // Mouse: drag and scroll wheel.
             Vector2 mp = Input.mousePosition;
             if (Input.GetMouseButtonDown(0))
             {
@@ -3478,7 +3304,6 @@ go(P.start,false);
             if (Mathf.Abs(wheel) > 0.01f) ZoomCrop(Mathf.Pow(1.1f, wheel));
         }
 
-        // Zooms around the square's center.
         void ZoomCrop(float factor)
         {
             float before = cropZoom;
@@ -3486,7 +3311,6 @@ go(P.start,false);
             cropOffset *= cropZoom / before;
         }
 
-        // Renders what is inside the square to a 384x384 texture.
         Texture2D RenderCrop()
         {
             const int size = 384;
@@ -3510,7 +3334,6 @@ go(P.start,false);
             return result;
         }
 
-        // Expanded menu: square thumbnails with names under them.
         void BuildRoomGrid(List<Room> floorRooms)
         {
             const float spacing = 16f, minTile = 220f, nameHeight = 56f;
@@ -3548,7 +3371,7 @@ go(P.start,false);
                 frameImg.raycastTarget = false;
                 frame.gameObject.AddComponent<Mask>().showMaskGraphic = true;
                 var thumb = NewRect("Image", frame).gameObject.AddComponent<RawImage>();
-                Stretch(thumb.rectTransform, room == currentRoom ? 6f : 0f); // accent ring on the current room
+                Stretch(thumb.rectTransform, room == currentRoom ? 6f : 0f);
                 thumb.texture = room.thumbnail;
                 if (room.thumbnail != null) thumb.uvRect = SquareCrop(room.thumbnail);
                 thumb.raycastTarget = false;
@@ -3572,7 +3395,6 @@ go(P.start,false);
             }
         }
 
-        // Compact menu: one row per room.
         void BuildRoomRow(Room room)
         {
             {
@@ -3586,7 +3408,6 @@ go(P.start,false);
                 btn.targetGraphic = bg;
                 btn.onClick.AddListener(() => JumpToRoom(captured));
 
-                // Thumbnail with rounded corners
                 var frame = NewRect("Thumbnail", row);
                 frame.anchorMin = frame.anchorMax = frame.pivot = new Vector2(0, 0.5f);
                 frame.sizeDelta = new Vector2(104, 104);
@@ -3621,11 +3442,6 @@ go(P.start,false);
             }
         }
 
-        // =====================================================================
-        // Dialogs (built on demand, one at a time)
-        // =====================================================================
-
-        // Creates the dim background + box. Built inactive so input fields initialise after setup.
         RectTransform BeginDialog(string title, float width, float height)
         {
             CloseDialog();
@@ -3633,7 +3449,7 @@ go(P.start,false);
             Stretch(dim);
             dim.gameObject.SetActive(false);
             var dimImg = dim.gameObject.AddComponent<Image>();
-            dimImg.color = new Color(0, 0, 0, 0.6f); // also blocks taps and drags behind the dialog
+            dimImg.color = new Color(0, 0, 0, 0.6f);
             openDialog = dim.gameObject;
 
             var box = NewRect("Box", dim);
@@ -3682,7 +3498,6 @@ go(P.start,false);
             mrt.offsetMax = new Vector2(-40, -125);
         }
 
-        // Evenly spaced pill buttons along the bottom of a dialog box.
         void AddButtonRow(RectTransform box, params SheetAction[] actions)
         {
             var row = NewRect("Buttons", box);
@@ -3720,7 +3535,7 @@ go(P.start,false);
                 new SheetAction("Save", AccentColor, save));
             EndDialog();
             input.Select();
-            input.ActivateInputField(); // opens the phone / tablet keyboard
+            input.ActivateInputField();
             input.ActivateInputField();
         }
 
@@ -3807,10 +3622,6 @@ go(P.start,false);
             return input;
         }
 
-        // =====================================================================
-        // UI construction
-        // =====================================================================
-
         void BuildUI()
         {
             var canvasGo = new GameObject("App UI");
@@ -3832,7 +3643,6 @@ go(P.start,false);
             dialogLayer = NewRect("Dialogs", canvasRoot);
             Stretch(dialogLayer);
 
-            // Hint toast above everything except the fade.
             var overlaySafe = NewSafeArea("Overlay Safe Area", canvasRoot);
             var hint = NewRect("Hint", overlaySafe);
             hint.anchorMin = hint.anchorMax = hint.pivot = new Vector2(0.5f, 1);
@@ -3860,12 +3670,11 @@ go(P.start,false);
             var home = NewRect("Home Screen", canvasRoot);
             Stretch(home);
             var bg = home.gameObject.AddComponent<Image>();
-            bg.color = BackgroundColor; // raycast target: blocks touches behind it
+            bg.color = BackgroundColor;
             homeScreen = home.gameObject;
 
             var safe = NewSafeArea("Home Safe Area", home);
 
-            // Two pages side by side inside a clipped strip; each page scrolls vertically.
             pagerViewport = NewRect("Pages", safe);
             Stretch(pagerViewport);
             pagerViewport.gameObject.AddComponent<RectMask2D>();
@@ -3874,7 +3683,6 @@ go(P.start,false);
             homePages[0] = BuildHomePage(false);
             homePages[1] = BuildHomePage(true);
 
-            // Mode switch floats at the bottom (does not slide or scroll).
             BuildModeSwitch(safe);
 
             var lang = (RectTransform)MakeLanguageButton(safe).transform;
@@ -3897,7 +3705,7 @@ go(P.start,false);
 
             var title = NewText(page.content, AppTitle, 80, TextAlignmentOptions.Center, true);
             title.textWrappingMode = TextWrappingModes.NoWrap;
-            title.enableAutoSizing = true; // fits narrow phones
+            title.enableAutoSizing = true;
             title.fontSizeMin = 40;
             title.fontSizeMax = 80;
             title.characterSpacing = 4f;
@@ -3907,7 +3715,6 @@ go(P.start,false);
             sub.color = MutedTextColor;
             sub.gameObject.AddComponent<LayoutElement>().preferredHeight = 44;
 
-            // Buttons row: Creator has New project + Import, Client only Import.
             var row = NewRect("Actions", page.content);
             row.gameObject.AddComponent<LayoutElement>().preferredHeight = 112;
             var hlg = row.gameObject.AddComponent<HorizontalLayoutGroup>();
@@ -3928,7 +3735,6 @@ go(P.start,false);
             page.emptyText.color = MutedTextColor;
             page.emptyText.gameObject.AddComponent<LayoutElement>().preferredHeight = 260;
 
-            // Project grid: square cards, column count set by Relayout().
             var gridRt = NewRect("Projects", page.content);
             page.grid = gridRt.gameObject.AddComponent<GridLayoutGroup>();
             page.grid.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
@@ -3939,9 +3745,8 @@ go(P.start,false);
             return page;
         }
 
-        const int HomeBottomPadding = 180; // room for the floating mode switch
+        const int HomeBottomPadding = 180;
 
-        // Segmented control: Client (left, person icon) | Creator (right, paper & pen icon).
         void BuildModeSwitch(RectTransform parent)
         {
             var sw = NewRect("Mode Switch", parent);
@@ -3972,7 +3777,7 @@ go(P.start,false);
             seg.anchorMax = new Vector2(x + 0.5f, 1f);
             seg.offsetMin = seg.offsetMax = Vector2.zero;
             var hit = seg.gameObject.AddComponent<Image>();
-            hit.color = new Color(0, 0, 0, 0); // invisible, but catches taps
+            hit.color = new Color(0, 0, 0, 0);
             var btn = seg.gameObject.AddComponent<Button>();
             btn.targetGraphic = hit;
             btn.transition = Selectable.Transition.None;
@@ -4004,21 +3809,18 @@ go(P.start,false);
             Stretch(root);
             viewerRoot = root.gameObject;
 
-            // Door markers live on a full-screen layer under everything else.
             doorLayer = NewRect("Doors", root);
             Stretch(doorLayer);
             doorGroup = doorLayer.gameObject.AddComponent<CanvasGroup>();
 
             var safe = NewSafeArea("Viewer Safe Area", root);
 
-            // --- Empty state (built first so the menu draws over it) ---
             emptyStateText = NewText(safe, "", 40, TextAlignmentOptions.Center);
             emptyStateText.raycastTarget = false;
             var emptyRt = emptyStateText.rectTransform;
             emptyRt.anchorMin = emptyRt.anchorMax = new Vector2(0.5f, 0.5f);
             emptyRt.sizeDelta = new Vector2(800, 300);
 
-            // --- Round buttons at the top right: day/night, (language, VR,) rooms menu ---
             topBar = NewRect("Top Buttons", safe);
             topBar.anchorMin = topBar.anchorMax = topBar.pivot = new Vector2(1, 1);
             topBar.anchoredPosition = new Vector2(-30, -30);
@@ -4031,7 +3833,6 @@ go(P.start,false);
             tb.childForceExpandWidth = false;
             tb.childForceExpandHeight = false;
 
-            // Sun / moon switch: the active one is bright.
             var dn = MakeIconButton(topBar, null, 112f, ToggleNight);
             dn.GetComponent<Image>().color = SurfaceColor;
             Destroy(dn.transform.Find("Icon").gameObject);
@@ -4061,7 +3862,6 @@ go(P.start,false);
             menuBtn.GetComponent<Image>().color = SurfaceColor;
             menuButton = menuBtn.gameObject;
 
-            // --- Menu panel (right side, stacked with a layout group) ---
             menuPanelRect = NewRect("Menu Panel", safe);
             menuPanelRect.anchorMin = new Vector2(1, 0);
             menuPanelRect.anchorMax = new Vector2(1, 1);
@@ -4093,7 +3893,6 @@ go(P.start,false);
             roomListScroll = roomListContent.GetComponentInParent<ScrollRect>();
             roomListScroll.onValueChanged.AddListener(_ => OnRoomListScrolled());
 
-            // Round expand button on the middle of the left edge: widens the menu into a grid.
             var expand = MakeIconButton(menuPanelRect, chevronIcon, 84f, () =>
             {
                 menuExpanded = !menuExpanded;
@@ -4101,7 +3900,7 @@ go(P.start,false);
                 expandIcon.localEulerAngles = new Vector3(0, 0, menuExpanded ? 180f : 0f);
                 RefreshRoomList();
             });
-            expand.onClick.AddListener(() => { if (menuExpanded) SetHeaderOpen(false); }); // wide grid starts folded
+            expand.onClick.AddListener(() => { if (menuExpanded) SetHeaderOpen(false); });
             expand.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
             expand.GetComponent<Image>().color = NeutralColor;
             var exRt = (RectTransform)expand.transform;
@@ -4111,7 +3910,6 @@ go(P.start,false);
             expandIcon = (RectTransform)exRt.Find("Icon");
             menuPanel.SetActive(false);
 
-            // --- Reticle: door or stairs icon fixed at screen center while placing ---
             var ret = NewRect("Reticle", root);
             ret.anchorMin = ret.anchorMax = new Vector2(0.5f, 0.5f);
             ret.sizeDelta = new Vector2(190, 190);
@@ -4121,7 +3919,6 @@ go(P.start,false);
             reticleImage.raycastTarget = false;
             reticle = ret.gameObject;
 
-            // --- Placement bar (bottom center, width set by Relayout) ---
             placementBarRect = NewRect("Placement Bar", safe);
             placementBarRect.anchorMin = placementBarRect.anchorMax = placementBarRect.pivot = new Vector2(0.5f, 0);
             placementBarRect.sizeDelta = new Vector2(1000, 330);
@@ -4155,17 +3952,13 @@ go(P.start,false);
             placeButtonText = MakePillButton(buttons, "Place door", AccentColor, 108f, OnPlaceDoorPressed).GetComponentInChildren<TextMeshProUGUI>();
         }
 
-        // Top section of the rooms menu: Home / Export tiles, Add room, sensitivity.
-        // It folds ("squashes") into a thin pill bar with small icons; tap the bar to unfold,
-        // tap the ^ button on its bottom edge to fold it again.
         void BuildMenuHeader(RectTransform panel)
         {
             var header = NewRect("Header", panel);
             headerLayout = header.gameObject.AddComponent<LayoutElement>();
             headerLayout.preferredHeight = headerLayout.minHeight = HeaderOpenHeight();
-            header.gameObject.AddComponent<RectMask2D>(); // never paints over the room list
+            header.gameObject.AddComponent<RectMask2D>();
 
-            // Full content, pivot at the top so it squashes upward.
             headerFull = NewRect("Full", header);
             headerFull.anchorMin = new Vector2(0, 1);
             headerFull.anchorMax = new Vector2(1, 1);
@@ -4198,7 +3991,6 @@ go(P.start,false);
 
             BuildSensitivity(headerFull);
 
-            // Folded bar
             var bar = NewRect("Bar", header);
             bar.anchorMin = new Vector2(0, 1);
             bar.anchorMax = new Vector2(1, 1);
@@ -4223,22 +4015,20 @@ go(P.start,false);
             barLayoutIcon = MakeBarIcon(bar, layoutIcon);
             barAddIcon = MakeBarIcon(bar, plusIcon);
 
-            // ^ button on the bottom edge of the open section
             var fold = MakeIconButton(header, chevronIcon, 64f, () => SetHeaderOpen(false));
             fold.GetComponent<Image>().color = NeutralColor;
             var foldRt = (RectTransform)fold.transform;
             foldRt.anchorMin = foldRt.anchorMax = new Vector2(0.5f, 0f);
             foldRt.pivot = new Vector2(0.5f, 0f);
-            foldRt.anchoredPosition = new Vector2(0, 4); // inside the header, under the open section
-            foldRt.Find("Icon").localEulerAngles = new Vector3(0, 0, -90f); // < turned to point up
+            foldRt.anchoredPosition = new Vector2(0, 4);
+            foldRt.Find("Icon").localEulerAngles = new Vector3(0, 0, -90f);
             headerFoldGroup = fold.gameObject.AddComponent<CanvasGroup>();
         }
 
         const float HeaderBarHeight = 64f;
-        const float HeaderFoldReserve = 74f; // space under the open section for the ^ button
+        const float HeaderFoldReserve = 74f;
         readonly List<LayoutElement> menuTiles = new List<LayoutElement>();
 
-        // Same tile width in Creator and Client: sized as if three tiles share the row.
         void SizeMenuTiles()
         {
             float inner = menuWidth - 56f;
@@ -4251,11 +4041,10 @@ go(P.start,false);
         {
             float h = 130f + 18f + 110f;
             if (CanEdit) h += 104f + 18f;
-            if (vrMode) h += 110f + 18f; // two VR sliders replace the sensitivity one
+            if (vrMode) h += 110f + 18f;
             return h;
         }
 
-        // Open height: tiles 130 + add 104 + sensitivity 110 + gaps, plus room for the ^ button.
         float HeaderOpenHeight()
         {
             return HeaderContentHeight() + HeaderFoldReserve;
@@ -4272,7 +4061,6 @@ go(P.start,false);
             return img.gameObject;
         }
 
-        // Rounded tile with an icon and a label under it. All tiles share one width (see SizeMenuTiles).
         Button MakeTileButton(Transform parent, Sprite icon, string label, UnityAction onClick)
         {
             var rt = NewRect("Tile " + label, parent);
@@ -4315,10 +4103,8 @@ go(P.start,false);
             scrollYAtOpen = roomListContent != null ? Mathf.Max(0f, roomListContent.anchoredPosition.y) : 0f;
         }
 
-        const float PullToOpen = 70f; // how far past the top of the list you pull to open the bar
+        const float PullToOpen = 70f;
 
-        // Scrolling down the room list folds the top section;
-        // pulling past the top of the list opens it again.
         void OnRoomListScrolled()
         {
             if (roomListContent == null) return;
@@ -4332,10 +4118,10 @@ go(P.start,false);
             float target = headerOpen ? 1f : 0f;
             if (!Mathf.Approximately(headerAnim, target))
                 headerAnim = Mathf.MoveTowards(headerAnim, target, Time.unscaledDeltaTime / 0.2f);
-            float e = headerAnim * headerAnim * (3f - 2f * headerAnim); // smooth
+            float e = headerAnim * headerAnim * (3f - 2f * headerAnim);
 
             float hh = Mathf.Lerp(HeaderBarHeight, HeaderOpenHeight(), e);
-            headerLayout.preferredHeight = headerLayout.minHeight = hh; // the list shrinks, not the header
+            headerLayout.preferredHeight = headerLayout.minHeight = hh;
             headerFull.sizeDelta = new Vector2(0, HeaderContentHeight());
             headerFull.localScale = new Vector3(1f, Mathf.Max(0.001f, e), 1f);
             headerFullGroup.alpha = e;
@@ -4435,15 +4221,13 @@ go(P.start,false);
             return slider;
         }
 
-        // Called when the canvas size changes (rotation, split screen, different devices).
         void Relayout()
         {
-            if (canvasRoot.rect.width < 100f || canvasRoot.rect.height < 100f) return; // canvas not sized yet
+            if (canvasRoot.rect.width < 100f || canvasRoot.rect.height < 100f) return;
             laidOutSize = canvasRoot.rect.size;
             float safeFraction = safeAreas.Count > 0 ? safeAreas[0].anchorMax.x - safeAreas[0].anchorMin.x : 1f;
             float width = laidOutSize.x * Mathf.Max(0.1f, safeFraction);
 
-            // Home: centered content column, at most 1500 wide, with as many square columns as fit.
             const float minCard = 340f, spacing = 28f;
             float side = Mathf.Max(40f, (width - 1500f) / 2f);
             float inner = width - side * 2f;
@@ -4458,13 +4242,11 @@ go(P.start,false);
             }
             LayoutPages();
 
-            // Viewer (menu width is animated in AnimateMenu)
-            if (menuOpen && menuExpanded) RefreshRoomList(); // grid columns depend on the width
+            if (menuOpen && menuExpanded) RefreshRoomList();
             placementBarRect.sizeDelta = new Vector2(Mathf.Min(1000f, width - 60f), placementBarRect.sizeDelta.y);
             if (layoutOpen) RefreshLayoutChrome();
         }
 
-        // Vertical scrolling list. Returns the content rect to add rows to.
         RectTransform MakeScrollList(RectTransform parent, Vector2 offsetMin, Vector2 offsetMax, float spacing)
         {
             var scrollRt = NewRect("Scroll View", parent);
@@ -4473,7 +4255,7 @@ go(P.start,false);
             scrollRt.offsetMin = offsetMin;
             scrollRt.offsetMax = offsetMax;
             var scrollImg = scrollRt.gameObject.AddComponent<Image>();
-            scrollImg.color = new Color(0, 0, 0, 0); // catches drags so the list scrolls
+            scrollImg.color = new Color(0, 0, 0, 0);
             var scroll = scrollRt.gameObject.AddComponent<ScrollRect>();
             scroll.horizontal = false;
             scroll.movementType = ScrollRect.MovementType.Elastic;
@@ -4506,7 +4288,7 @@ go(P.start,false);
             var rt = NewRect(name, parent);
             Stretch(rt);
             safeAreas.Add(rt);
-            appliedSafeArea = new Rect(); // force re-apply
+            appliedSafeArea = new Rect();
             return rt;
         }
 
@@ -4523,15 +4305,13 @@ go(P.start,false);
                 rt.anchorMax = max;
                 rt.offsetMin = rt.offsetMax = Vector2.zero;
             }
-            laidOutSize = Vector2.zero; // safe area changed: lay out again
+            laidOutSize = Vector2.zero;
         }
-
-        // ---- UI helpers ----
 
         static RectTransform NewRect(string name, Transform parent)
         {
             var go = new GameObject(name, typeof(RectTransform));
-            go.layer = 5; // UI
+            go.layer = 5;
             go.transform.SetParent(parent, false);
             return (RectTransform)go.transform;
         }
@@ -4543,11 +4323,6 @@ go(P.start,false);
             rt.offsetMin = new Vector2(padding, padding);
             rt.offsetMax = new Vector2(-padding, -padding);
         }
-
-        // =====================================================================
-        // Language: English / Arabic. Only app text changes; the title and
-        // anything the user typed (names) stay as they are.
-        // =====================================================================
 
         static readonly string[] ArabicText =
         {
@@ -4757,7 +4532,6 @@ go(P.start,false);
             return false;
         }
 
-        // English text -> the current language. Names inside {0} patterns are kept as typed.
         string T(string en)
         {
             if (!arabic || string.IsNullOrEmpty(en)) return en;
@@ -4777,7 +4551,6 @@ go(P.start,false);
 
         string T(string en, params object[] args) { return string.Format(T(en), args); }
 
-        // Sets a text and remembers its English so a language switch can redo it.
         void SetText(TMP_Text t, string en)
         {
             if (Translatable(en)) liveTexts[t] = en;
@@ -4809,7 +4582,6 @@ go(P.start,false);
             }
         }
 
-        // Round globe button with EN / AR under the globe.
         Button MakeLanguageButton(Transform parent)
         {
             var b = MakeIconButton(parent, globeIcon, 112f, () => SetLanguage(!arabic));
@@ -4827,7 +4599,6 @@ go(P.start,false);
             return b;
         }
 
-        // plain: a normal TextMeshPro (input fields); everything else gets Arabic letter joining.
         TextMeshProUGUI NewText(Transform parent, string text, float size, TextAlignmentOptions align, bool strong = false, bool plain = false)
         {
             var go = NewRect("Text", parent).gameObject;
@@ -4853,7 +4624,6 @@ go(P.start,false);
             return tmp;
         }
 
-        // Wide button with fully round ends.
         Button MakePillButton(Transform parent, string label, Color color, float height, UnityAction onClick, float fontSize = 36f)
         {
             var rt = NewRect("Button " + label, parent);
@@ -4866,7 +4636,6 @@ go(P.start,false);
             if (onClick != null) btn.onClick.AddListener(onClick);
             if (color == AccentColor)
             {
-                // Radial gradient: the blue in the middle, a darker blue ring at the edge.
                 rt.gameObject.AddComponent<Mask>().showMaskGraphic = true;
                 var shade = NewRect("Shade", rt).gameObject.AddComponent<RawImage>();
                 Stretch(shade.rectTransform);
@@ -4881,7 +4650,6 @@ go(P.start,false);
             return btn;
         }
 
-        // Small circular button with an icon.
         Button MakeIconButton(Transform parent, Sprite icon, float size, UnityAction onClick)
         {
             var rt = NewRect("Icon Button", parent);
@@ -4902,7 +4670,6 @@ go(P.start,false);
             return btn;
         }
 
-        // 9-sliced circle: the corners become exactly half the height, so the ends are half circles.
         void Pill(Image img, float height)
         {
             img.sprite = circleSprite;
@@ -4917,19 +4684,10 @@ go(P.start,false);
             img.pixelsPerUnitMultiplier = RoundedSpriteRadius / Mathf.Max(1f, radius);
         }
 
-        // =====================================================================
-        // Generated art: shapes and icons drawn with signed distance functions,
-        // so no image files are needed and edges stay smooth.
-        // Icon shapes follow the Material Symbols set (edit, more_horiz, person,
-        // edit_document, door_open, menu).
-        // =====================================================================
-
         void CreateArt()
         {
-            // Circle (also used 9-sliced for pills)
             circleSprite = MakeSprite(Rasterize(128, p => SdCircle(p, new Vector2(0.5f, 0.5f), 0.5f), false), 64f);
 
-            // Rounded rectangle, radius 40 px in a 128 px texture
             float r = RoundedSpriteRadius / 128f;
             roundedSprite = MakeSprite(Rasterize(128, p => SdBox(p, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), r), false), RoundedSpriteRadius);
 
@@ -4984,7 +4742,6 @@ go(P.start,false);
                 Mathf.Min(SdSegment(p, new Vector2(0.24f, 0.5f), new Vector2(0.76f, 0.5f), 0.04f),
                           SdSegment(p, new Vector2(0.24f, 0.69f), new Vector2(0.76f, 0.69f), 0.04f))), false), 0f);
 
-            // Radial shade for blue buttons: clear in the middle, solid at the edge.
             radialTexture = new Texture2D(128, 128, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp };
             var rpx = new Color[128 * 128];
             for (int y = 0; y < 128; y++)
@@ -4997,7 +4754,6 @@ go(P.start,false);
             radialTexture.SetPixels(rpx);
             radialTexture.Apply(false);
 
-            // Vertical gradient for the cards: opaque at the bottom, clear at the top (smooth ease).
             gradientTexture = new Texture2D(4, 128, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp };
             for (int y = 0; y < 128; y++)
             {
@@ -5008,7 +4764,6 @@ go(P.start,false);
             gradientTexture.Apply();
         }
 
-        // Door slightly open: frame on three sides, a leaf swung toward the viewer, a knob hole.
         static float SdDoor(Vector2 p)
         {
             float w = 0.032f;
@@ -5025,8 +4780,6 @@ go(P.start,false);
             return Mathf.Min(frame, leaf);
         }
 
-        // House: roof + body with a door cut out.
-        // Sun: disc with eight rays.
         static float SdSun(Vector2 p)
         {
             var c = new Vector2(0.5f, 0.5f);
@@ -5040,14 +4793,12 @@ go(P.start,false);
             return d;
         }
 
-        // Eye: almond outline with a round pupil.
         static float SdEye(Vector2 p)
         {
             float almond = Mathf.Max(SdCircle(p, new Vector2(0.5f, 0.20f), 0.46f), SdCircle(p, new Vector2(0.5f, 0.80f), 0.46f));
             return Mathf.Min(Mathf.Abs(almond) - 0.035f, SdCircle(p, new Vector2(0.5f, 0.5f), 0.11f));
         }
 
-        // Photo: rounded frame, mountains and a sun.
         static float SdImage(Vector2 p)
         {
             float frame = Mathf.Abs(SdBox(p, new Vector2(0.5f, 0.5f), new Vector2(0.36f, 0.30f), 0.06f)) - 0.035f;
@@ -5056,7 +4807,6 @@ go(P.start,false);
             return Mathf.Min(Mathf.Min(frame, hills), SdCircle(p, new Vector2(0.64f, 0.64f), 0.06f));
         }
 
-        // Size: small circle with four arrows pointing out to the corners.
         static float SdSize(Vector2 p)
         {
             float d = SdCircle(p, new Vector2(0.5f, 0.5f), 0.11f);
@@ -5078,7 +4828,6 @@ go(P.start,false);
             return new Vector2(c.x + x * Mathf.Cos(a) - y * Mathf.Sin(a), c.y + x * Mathf.Sin(a) + y * Mathf.Cos(a));
         }
 
-        // Bucket tipped over, spilling a drop.
         static float SdBucket(Vector2 p)
         {
             Vector2 q = Rotate(p, new Vector2(0.42f, 0.52f), 35f);
@@ -5089,7 +4838,6 @@ go(P.start,false);
             return Mathf.Min(Mathf.Min(body, rim), drop);
         }
 
-        // Connect: a line with a plus above it.
         static float SdConnect(Vector2 p)
         {
             float d = SdSegment(p, new Vector2(0.12f, 0.34f), new Vector2(0.88f, 0.34f), 0.04f);
@@ -5097,7 +4845,6 @@ go(P.start,false);
             return Mathf.Min(d, SdSegment(p, new Vector2(0.34f, 0.68f), new Vector2(0.66f, 0.68f), 0.04f));
         }
 
-        // Disconnect: a line cut in the middle, with two short bars and a gap between them.
         static float SdDisconnect(Vector2 p)
         {
             float d = SdSegment(p, new Vector2(0.10f, 0.5f), new Vector2(0.36f, 0.5f), 0.04f);
@@ -5106,7 +4853,6 @@ go(P.start,false);
             return Mathf.Min(d, SdSegment(p, new Vector2(0.62f, 0.34f), new Vector2(0.62f, 0.66f), 0.04f));
         }
 
-        // Bin: lid with handle, body with two slots.
         static float SdBin(Vector2 p)
         {
             float lid = SdSegment(p, new Vector2(0.22f, 0.72f), new Vector2(0.78f, 0.72f), 0.04f);
@@ -5117,8 +4863,6 @@ go(P.start,false);
             return Mathf.Min(Mathf.Min(lid, handle), Mathf.Max(body, -slots));
         }
 
-        // Bubble diagram: big circle right, medium left, small on top.
-        // Lines big-medium and medium-small only (no loop back to the big one).
         static float SdBubbles(Vector2 p)
         {
             Vector2 big = new Vector2(0.68f, 0.36f), mid = new Vector2(0.24f, 0.46f), small = new Vector2(0.44f, 0.80f);
@@ -5136,7 +4880,6 @@ go(P.start,false);
             return Mathf.Max(Mathf.Min(roof, body), -door);
         }
 
-        // Export / share: arrow up out of an open tray.
         static float SdExport(Vector2 p)
         {
             const float w = 0.05f;
@@ -5149,7 +4892,6 @@ go(P.start,false);
             return Mathf.Min(tray, Mathf.Min(shaft, head));
         }
 
-        // Staircase rising to the right, with a handrail.
         static float SdStairs(Vector2 p)
         {
             float steps = SdPolygon(p, new[]
@@ -5171,7 +4913,7 @@ go(P.start,false);
             Vector2 a = new Vector2(0.34f, 0.34f), b = new Vector2(0.76f, 0.76f);
             float body = SdSegment(p, a, b, 0.085f);
             float tip = SdPolygon(p, new[] { new Vector2(0.18f, 0.18f), new Vector2(0.37f, 0.25f), new Vector2(0.25f, 0.37f) });
-            float notch = SdSegment(p, new Vector2(0.58f, 0.72f), new Vector2(0.72f, 0.58f), 0.016f); // gap below the cap
+            float notch = SdSegment(p, new Vector2(0.58f, 0.72f), new Vector2(0.72f, 0.58f), 0.016f);
             return Mathf.Max(Mathf.Min(body, tip), -notch);
         }
 
@@ -5184,7 +4926,7 @@ go(P.start,false);
             float pen = Mathf.Min(SdSegment(p, new Vector2(0.62f, 0.34f), new Vector2(0.86f, 0.70f), 0.055f),
                                   SdPolygon(p, new[] { new Vector2(0.53f, 0.20f), new Vector2(0.66f, 0.27f), new Vector2(0.56f, 0.34f) }));
             float drawing = Mathf.Min(paper, lines);
-            drawing = Mathf.Max(drawing, -(pen - 0.045f)); // gap around the pen
+            drawing = Mathf.Max(drawing, -(pen - 0.045f));
             return Mathf.Min(drawing, pen);
         }
 
@@ -5204,7 +4946,6 @@ go(P.start,false);
             return outside.magnitude + Mathf.Min(Mathf.Max(q.x, q.y), 0f) - r;
         }
 
-        // Exact signed distance to a simple polygon (Inigo Quilez).
         static float SdPolygon(Vector2 p, Vector2[] v)
         {
             float d = Vector2.Dot(p - v[0], p - v[0]);
@@ -5221,7 +4962,6 @@ go(P.start,false);
             return s * Mathf.Sqrt(d);
         }
 
-        // White shape with 1 px anti-aliasing. Optional soft dark shadow so it reads on bright photos.
         static Texture2D Rasterize(int size, Func<Vector2, float> sdf, bool shadow)
         {
             var tex = new Texture2D(size, size, TextureFormat.RGBA32, true) { wrapMode = TextureWrapMode.Clamp };
@@ -5241,7 +4981,7 @@ go(P.start,false);
                         s = Mathf.Clamp01(1f - Mathf.Max(d, 0f) / 0.05f) * 0.55f;
                     }
                     float outA = a + s * (1f - a);
-                    float c = outA > 0f ? a / outA : 1f; // white over black shadow
+                    float c = outA > 0f ? a / outA : 1f;
                     px[y * size + x] = new Color(c, c, c, outA);
                 }
             }
@@ -5256,15 +4996,9 @@ go(P.start,false);
                 SpriteMeshType.FullRect, new Vector4(border, border, border, border));
         }
 
-        // =====================================================================
-        // Layout: bubble diagram of the rooms on one floor. Circles = rooms,
-        // lines = doors. Stairs to another floor show as their own circle.
-        // Creator edits; Client only looks and taps a room to view it in 360.
-        // =====================================================================
-
-        const float BubbleBase = 110f;      // radius of a medium circle, in layout units
+        const float BubbleBase = 110f;
         const float StairsBubble = 70f;
-        const float GridTile = 256f;        // layout units per grid texture tile
+        const float GridTile = 256f;
         static readonly Color LayoutBackColor = Hex(0x1A2332);
         static readonly string[] BubbleColors =
             { "3B82F6", "0EA5E9", "14B8A6", "22C55E", "F59E0B", "F97316", "EF4444", "EC4899", "8B5CF6", "64748B" };
@@ -5273,9 +5007,9 @@ go(P.start,false);
 
         class Bubble
         {
-            public Room room;          // a room circle...
-            public DoorData stairs;    // ...or a stairs circle (stairs door to another floor)
-            public Room owner;         // room the stairs belong to
+            public Room room;
+            public DoorData stairs;
+            public Room owner;
             public Room stairsTarget;
             public RectTransform rect;
             public float radius;
@@ -5290,7 +5024,7 @@ go(P.start,false);
         RectTransform layoutBottom;
         TextMeshProUGUI layoutHint;
         GameObject layoutAddButton, layoutAddStairsButton, layoutCancelConnect;
-        RectTransform layoutArrow;           // edge arrow pointing back to the circles
+        RectTransform layoutArrow;
         bool layoutPanAnimating;
         Vector2 layoutPanTarget;
         readonly List<Bubble> bubbles = new List<Bubble>();
@@ -5299,10 +5033,10 @@ go(P.start,false);
         string layoutFloorId;
         float layoutZoom = 1f;
         Vector2 layoutPan;
-        Room layoutConnectFrom;          // room being connected / disconnected (link mode)
-        string layoutLinkMode;           // null, "connect" or "disconnect"
-        Room layoutSelected;             // tapped circle (white border, action bar)
-        bool layoutDeleteMode;           // long-press: items bob with a red bin
+        Room layoutConnectFrom;
+        string layoutLinkMode;
+        Room layoutSelected;
+        bool layoutDeleteMode;
         readonly HashSet<Room> deleteRooms = new HashSet<Room>();
         readonly HashSet<string> deleteFloors = new HashSet<string>();
         readonly List<RectTransform> bobbing = new List<RectTransform>();
@@ -5314,7 +5048,6 @@ go(P.start,false);
         string layoutPressFloor;
         const float LongPressSeconds = 0.5f;
 
-        // input
         bool layoutPressing, layoutMoved;
         Vector2 layoutPressPos, layoutLastPos;
         Bubble layoutPressBubble;
@@ -5325,10 +5058,9 @@ go(P.start,false);
             var root = NewRect("Layout", canvasRoot);
             Stretch(root);
             layoutBackground = root.gameObject.AddComponent<Image>();
-            layoutBackground.color = LayoutBackColor; // also blocks touches to the 360 view
+            layoutBackground.color = LayoutBackColor;
             layoutRoot = root.gameObject;
 
-            // Thin grid lines (tiled texture, moved with the view).
             layoutGridTexture = new Texture2D(128, 128, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Bilinear };
             var px = new Color[128 * 128];
             for (int y = 0; y < 128; y++)
@@ -5354,7 +5086,6 @@ go(P.start,false);
             layoutNodes = NewRect("Circles", layoutWorld);
             layoutNodes.anchorMin = layoutNodes.anchorMax = new Vector2(0.5f, 0.5f);
 
-            // Arrow on the screen edge pointing to the circles when they are out of view.
             var arrow = MakeIconButton(root, chevronIcon, 100f, () =>
             {
                 Vector2 c = BubblesCenter();
@@ -5368,7 +5099,6 @@ go(P.start,false);
 
             var safe = NewSafeArea("Layout Safe Area", root);
 
-            // Back (top left) and title
             var back = MakeIconButton(safe, chevronIcon, 112f, RequestCloseLayout);
             back.GetComponent<Image>().color = SurfaceColor;
             var backRt = (RectTransform)back.transform;
@@ -5383,7 +5113,6 @@ go(P.start,false);
             trt.offsetMin = new Vector2(170, -142);
             trt.offsetMax = new Vector2(-170, -30);
 
-            // Floor chips (scroll sideways when there are many)
             var floorView = NewRect("Floors", safe);
             floorView.anchorMin = new Vector2(0, 1);
             floorView.anchorMax = new Vector2(1, 1);
@@ -5398,7 +5127,7 @@ go(P.start,false);
             layoutFloorContent.sizeDelta = Vector2.zero;
             var fh = layoutFloorContent.gameObject.AddComponent<HorizontalLayoutGroup>();
             fh.spacing = 16;
-            fh.padding = new RectOffset(8, 8, 12, 56); // room for the white border and the bin button
+            fh.padding = new RectOffset(8, 8, 12, 56);
             fh.childAlignment = TextAnchor.UpperCenter;
             fh.childControlWidth = true;
             fh.childControlHeight = true;
@@ -5411,7 +5140,6 @@ go(P.start,false);
             fs.vertical = false;
             fs.movementType = ScrollRect.MovementType.Clamped;
 
-            // Bottom panel: hint + Add room / Cancel
             layoutBottom = NewRect("Bottom", safe);
             layoutBottom.anchorMin = layoutBottom.anchorMax = layoutBottom.pivot = new Vector2(0.5f, 0);
             layoutBottom.anchoredPosition = new Vector2(0, 30);
@@ -5444,7 +5172,6 @@ go(P.start,false);
             layoutCancelConnect = MakePillButton(row, "Cancel", NeutralColor, 104f, CancelLayoutMode).gameObject;
             layoutButtonsRow = row.gameObject;
 
-            // Action bar for the selected circle: round icon buttons with small names under them.
             layoutActionBar = NewRect("Actions", layoutBottom);
             Stretch(layoutActionBar);
             layoutActionBar.offsetMin = new Vector2(12, 14);
@@ -5467,8 +5194,6 @@ go(P.start,false);
 
             layoutRoot.SetActive(false);
         }
-
-        // ---- open / close ----
 
         void OpenLayout()
         {
@@ -5516,7 +5241,6 @@ go(P.start,false);
             CloseLayoutTo(null);
         }
 
-        // Every room needs a 360 photo before leaving Layout (creator).
         bool CanLeaveLayout()
         {
             if (!CanEdit) return true;
@@ -5539,7 +5263,7 @@ go(P.start,false);
                 target = currentRoom != null && rooms.Contains(currentRoom) && HasPhoto(currentRoom) ? currentRoom : FirstRoomWithPhoto();
             if (target != null && target != currentRoom)
             {
-                hideLayoutWhenBlack = true; // EnterRoom hides Layout once the screen is black
+                hideLayoutWhenBlack = true;
                 StartCoroutine(EnterRoom(target, null, null));
             }
             else StartCoroutine(FadeSwap(() =>
@@ -5558,8 +5282,6 @@ go(P.start,false);
             layoutRoot.SetActive(false);
         }
 
-        // ---- building the diagram ----
-
         static Color ParseHex(string hex, Color fallback)
         {
             Color c;
@@ -5570,7 +5292,6 @@ go(P.start,false);
         static float RoomRadius(Room r) { return BubbleBase * (r.data.size > 0f ? r.data.size : 1f); }
         static Vector2 RoomPos(Room r) { return new Vector2(r.data.bx, r.data.by); }
 
-        // Stairs doors in rooms on this floor that lead to another floor.
         List<Bubble> StairsLinks(string floorId)
         {
             var list = new List<Bubble>();
@@ -5588,7 +5309,6 @@ go(P.start,false);
             return list;
         }
 
-        // Rooms (and stairs circles) not placed yet get a free spot, next to a connected circle if any.
         void EnsureLaidOut(string floorId)
         {
             var floorRooms = rooms.FindAll(r => r.data.floorId == floorId);
@@ -5672,10 +5392,10 @@ go(P.start,false);
                 rt.anchorMin = rt.anchorMax = new Vector2(0.5f, 0.5f);
                 rt.sizeDelta = new Vector2(rad * 2f, rad * 2f);
                 rt.anchoredPosition = RoomPos(r);
-                var body = NewRect("Body", rt); // bobs in delete mode
+                var body = NewRect("Body", rt);
                 Stretch(body);
 
-                if ((r == layoutSelected && !layoutDeleteMode) || deleteRooms.Contains(r)) // white border: selected or picked to delete
+                if ((r == layoutSelected && !layoutDeleteMode) || deleteRooms.Contains(r))
                 {
                     var ring = NewRect("Ring", body).gameObject.AddComponent<Image>();
                     Stretch(ring.rectTransform, -10f);
@@ -5805,9 +5525,9 @@ go(P.start,false);
                 string id = f.id;
                 bool picked = deleteFloors.Contains(id);
                 var holder = NewRect("Floor " + f.name, layoutFloorContent);
-                var body = NewRect("Body", holder); // bobs in delete mode
+                var body = NewRect("Body", holder);
                 Stretch(body);
-                if (picked) // white border around the floor button
+                if (picked)
                 {
                     var ring = NewRect("Ring", body).gameObject.AddComponent<Image>();
                     Stretch(ring.rectTransform, -6f);
@@ -5847,7 +5567,6 @@ go(P.start,false);
             }
         }
 
-        // Red round bin on the middle of the bottom edge.
         void AddDeleteBin(RectTransform parent, float size)
         {
             var bin = MakeIconButton(parent, binIcon, size, ConfirmDeleteSelection);
@@ -5859,7 +5578,6 @@ go(P.start,false);
             ((RectTransform)brt.Find("Icon")).sizeDelta = new Vector2(size * 0.6f, size * 0.6f);
         }
 
-        // Round icon button with a small name under it (Layout action bar).
         void MakeBarAction(Transform parent, Sprite icon, string label, Color color, UnityAction onClick)
         {
             var item = NewRect("Action " + label, parent);
@@ -5872,7 +5590,7 @@ go(P.start,false);
             text.color = MutedTextColor;
             text.raycastTarget = false;
             text.textWrappingMode = TextWrappingModes.NoWrap;
-            text.enableAutoSizing = true; // narrow phones: long names shrink instead of overlapping
+            text.enableAutoSizing = true;
             text.fontSizeMin = 16;
             text.fontSizeMax = 22;
             var trt = text.rectTransform;
@@ -5925,7 +5643,6 @@ go(P.start,false);
             layoutPressing = false;
         }
 
-        // Bottom Cancel / Android back: leave delete, link or selection.
         void CancelLayoutMode()
         {
             if (layoutDeleteMode) { deleteRooms.Clear(); deleteFloors.Clear(); layoutDeleteMode = false; }
@@ -5936,7 +5653,7 @@ go(P.start,false);
 
         void OnFloorChipClicked(string floorId)
         {
-            if (layoutLongPressed) return; // the press that started delete mode
+            if (layoutLongPressed) return;
             if (layoutDeleteMode) { ToggleDeleteFloor(floorId); return; }
             if (layoutLinkMode == null) layoutSelected = null;
             SwitchLayoutFloor(floorId, null);
@@ -6002,7 +5719,6 @@ go(P.start,false);
             layoutPan = -p * layoutZoom;
         }
 
-        // Moves/zooms the world and the grid every frame.
         void UpdateLayoutView()
         {
             layoutWorld.localScale = new Vector3(layoutZoom, layoutZoom, 1f);
@@ -6018,7 +5734,6 @@ go(P.start,false);
             }
             UpdateLayoutArrow(size);
 
-            // Light idle bob for items picked for deleting.
             float t = Time.unscaledTime;
             for (int i = 0; i < bobbing.Count; i++)
                 if (bobbing[i] != null) bobbing[i].anchoredPosition = new Vector2(0f, Mathf.Sin(t * 7f + i * 1.3f) * 5f);
@@ -6032,7 +5747,6 @@ go(P.start,false);
             return sum / bubbles.Count;
         }
 
-        // Shown only when no circle is on screen; sits on the edge in the direction of the circles.
         void UpdateLayoutArrow(Vector2 size)
         {
             float bottom = layoutBottom.sizeDelta.y + 60f, top = 340f, side = 70f;
@@ -6050,7 +5764,6 @@ go(P.start,false);
             float tx = dir.x > 0f ? (view.xMax - side - from.x) / dir.x : dir.x < 0f ? (view.xMin + side - from.x) / dir.x : float.MaxValue;
             float ty = dir.y > 0f ? (view.yMax - side - from.y) / dir.y : dir.y < 0f ? (view.yMin + side - from.y) / dir.y : float.MaxValue;
             layoutArrow.anchoredPosition = from + dir * Mathf.Max(0f, Mathf.Min(tx, ty));
-            // The chevron points left; turn it toward the circles.
             layoutArrow.Find("Icon").localEulerAngles = new Vector3(0, 0, Mathf.Atan2(dir.y, dir.x) * Mathf.Rad2Deg + 180f);
         }
 
@@ -6065,8 +5778,6 @@ go(P.start,false);
             return null;
         }
 
-        // ---- input ----
-
         Vector2 ScreenToLayout(Vector2 screen)
         {
             float upp = canvasRoot.rect.width / Mathf.Max(1, Screen.width);
@@ -6076,7 +5787,6 @@ go(P.start,false);
 
         float UnitsPerPixel() { return canvasRoot.rect.width / Mathf.Max(1, Screen.width); }
 
-        // True when the pointer is on the diagram itself, not on a button or panel.
         bool OnLayoutBackground(Vector2 screen)
         {
             if (EventSystem.current == null) return true;
@@ -6099,7 +5809,6 @@ go(P.start,false);
 
         void HandleLayoutInput()
         {
-            // Pinch: zoom and pan.
             if (Input.touchCount >= 2)
             {
                 Touch a = Input.GetTouch(0), b = Input.GetTouch(1);
@@ -6107,7 +5816,7 @@ go(P.start,false);
                 Vector2 mid = (a.position + b.position) / 2f;
                 layoutPressing = false;
                 layoutPressFloor = null;
-                layoutMoved = true; // no long press while pinching
+                layoutMoved = true;
                 if (layoutPinchDist <= 0f || a.phase == TouchPhase.Began || b.phase == TouchPhase.Began)
                 {
                     layoutPinchDist = dist;
@@ -6145,7 +5854,7 @@ go(P.start,false);
 
             if (down)
             {
-                layoutPanAnimating = false; // the finger takes over
+                layoutPanAnimating = false;
                 layoutLongPressed = false;
                 layoutMoved = false;
                 layoutPressTime = Time.unscaledTime;
@@ -6160,7 +5869,6 @@ go(P.start,false);
             {
                 if (!layoutMoved && Vector2.Distance(pos, layoutPressPos) > 14f) layoutMoved = true;
 
-                // Long press: pick a room circle or a floor for deleting.
                 if (!layoutMoved && !layoutLongPressed && CanEdit && layoutLinkMode == null &&
                     Time.unscaledTime - layoutPressTime > LongPressSeconds)
                 {
@@ -6209,7 +5917,7 @@ go(P.start,false);
             Vector2 before = ScreenToLayout(screenPivot);
             layoutZoom = Mathf.Clamp(layoutZoom * factor, 0.3f, 2.5f);
             Vector2 after = ScreenToLayout(screenPivot);
-            layoutPan += (after - before) * layoutZoom; // keep the point under the fingers still
+            layoutPan += (after - before) * layoutZoom;
         }
 
         void MoveBubble(Bubble b, Vector2 delta)
@@ -6221,9 +5929,6 @@ go(P.start,false);
             RebuildLayoutLines();
         }
 
-        // ---- actions ----
-
-        // b == null: the empty grid was tapped.
         void OnLayoutTap(Bubble b)
         {
             if (!CanEdit)
@@ -6237,11 +5942,11 @@ go(P.start,false);
             if (layoutDeleteMode)
             {
                 if (b != null && b.room != null) ToggleDeleteRoom(b.room);
-                else CancelLayoutMode(); // tapped anywhere else
+                else CancelLayoutMode();
                 return;
             }
 
-            if (b != null && b.stairs != null) // stairs circle: go to that floor (link mode stays on)
+            if (b != null && b.stairs != null)
             {
                 SwitchLayoutFloor(b.stairsTarget.data.floorId, b.stairsTarget);
                 return;
@@ -6268,7 +5973,6 @@ go(P.start,false);
             RebuildLayout();
         }
 
-        // "+ Add stairs": start room on this floor -> another floor -> a room there (or a new one).
         void OnLayoutAddStairs()
         {
             if (!CanEdit) return;
@@ -6336,7 +6040,7 @@ go(P.start,false);
         void FinishStairs(Room from, Room to)
         {
             if (Connected(from, to)) { ShowHint("<b>" + from.data.name + "</b> and <b>" + to.data.name + "</b> are already connected.", 3f); return; }
-            ConnectRooms(from, to); // different floors: stairs both ways
+            ConnectRooms(from, to);
             RefreshRoomList();
             RebuildLayout();
             ShowHint("Stairs added from <b>" + from.data.name + "</b> to <b>" + to.data.name + "</b> (" + FloorName(to.data.floorId) + ").", 3f);
@@ -6359,8 +6063,6 @@ go(P.start,false);
                 ShowHint("Disconnected " + names + ".", 2.5f);
             }
         }
-
-        // ---- action bar ----
 
         void ActView()
         {
@@ -6440,7 +6142,6 @@ go(P.start,false);
             RebuildLayout();
         }
 
-        // The photo of the room on screen changed: load it again.
         IEnumerator EnterRoomReload(Room r)
         {
             Texture2D tex = LoadRoomPhoto(r);
@@ -6448,7 +6149,6 @@ go(P.start,false);
             yield break;
         }
 
-        // Day photo, or the night one when night mode is on and the room has it.
         string ActivePhotoFile(Room r)
         {
             return nightMode && !string.IsNullOrEmpty(r.data.nightImageFile) ? r.data.nightImageFile : r.data.imageFile;
@@ -6467,8 +6167,6 @@ go(P.start,false);
             sphereMaterial.mainTexture = tex;
             if (sphereMaterial.HasProperty("_BaseMap")) sphereMaterial.SetTexture("_BaseMap", tex);
         }
-
-        // ---- day / night ----
 
         void ToggleNight()
         {
@@ -6491,7 +6189,6 @@ go(P.start,false);
             transitioning = false;
         }
 
-        // Copies a night photo for this room (new file name, so Discard can undo it).
         void SetNightPhoto(Room room, string pickedPath)
         {
             try
@@ -6526,7 +6223,6 @@ go(P.start,false);
             if (room == currentRoom && nightMode) StartCoroutine(SwapPhotoRoutine());
         }
 
-        // Shows / hides the round buttons next to the rooms menu button.
         void RefreshTopButtons()
         {
             if (topBar == null) return;
@@ -6539,7 +6235,6 @@ go(P.start,false);
             moonImage.color = new Color(1, 1, 1, nightMode ? 1f : 0.35f);
         }
 
-        // Four circles at their real proportions, name under each.
         void ShowSizeDialog(Room r)
         {
             const float cellH = 270f;
@@ -6572,10 +6267,10 @@ go(P.start,false);
                     r.data.size = v;
                     MarkDirty();
                     RebuildLayout();
-                    ShowSizeDialog(r); // redraw with the new choice
+                    ShowSizeDialog(r);
                 });
 
-                float d = 100f * v; // 70 .. 175
+                float d = 100f * v;
                 var area = NewRect("Area", cell);
                 area.anchorMin = new Vector2(0, 0);
                 area.anchorMax = new Vector2(1, 1);
@@ -6633,7 +6328,7 @@ go(P.start,false);
             {
                 string h = hex;
                 var cell = NewRect("Swatch " + hex, grid);
-                if (string.Equals(h, current, StringComparison.OrdinalIgnoreCase)) // white ring on the current color
+                if (string.Equals(h, current, StringComparison.OrdinalIgnoreCase))
                 {
                     var ring = NewRect("Ring", cell).gameObject.AddComponent<Image>();
                     Stretch(ring.rectTransform, -8f);
