@@ -329,8 +329,8 @@ namespace Viewer360
     {
         // Placeholders: change any time before release. Old files keep working
         // because import checks the content, not the extension.
-        const string AppTitle = "Doorway";
-        const string FileExtension = "door";
+        const string AppTitle = "PANORAMA GATEWAY";
+        const string FileExtension = "pano"; // older .door files still import (the content is checked, not the name)
 
         const string PrefSensitivity = "viewer.sensitivity";
         const string PrefCreatorMode = "viewer.creatorMode";
@@ -528,6 +528,7 @@ namespace Viewer360
         Sprite eyeIcon, imageIcon, sizeIcon, bucketIcon, connectIcon, disconnectIcon, binIcon, closeIcon;
         Image reticleImage;
         Texture2D gradientTexture;
+        Texture2D radialTexture;             // clear in the middle, solid at the edge
         const float RoundedSpriteRadius = 40f; // corner radius in the rounded sprite, in pixels
         const float CircleSpriteRadius = 64f;
 
@@ -565,34 +566,36 @@ namespace Viewer360
         // Picks fonts by name so the exact file names don't matter.
         void LoadFonts()
         {
-            Font regular = null, strong = null;
+            Font inter = null, interBold = null, cairo = null, cairoBold = null, other = null, otherBold = null;
             foreach (Font f in Resources.LoadAll<Font>("Fonts"))
             {
                 string n = f.name.ToLowerInvariant();
-                if (n.Contains("semibold") || n.Contains("bold")) { if (strong == null) strong = f; }
-                else if (regular == null || n.Contains("regular")) regular = f;
+                bool bold = n.Contains("bold");
+                if (n.StartsWith("inter")) { if (bold) interBold = f; else inter = f; }
+                else if (n.StartsWith("cairo")) { if (bold) cairoBold = f; else cairo = f; }
+                else if (bold) { if (otherBold == null) otherBold = f; }
+                else if (other == null) other = f;
             }
 
-            regularFont = MakeFontAsset(regular);
-            strongFont = MakeFontAsset(strong);
-            if (regularFont == null) regularFont = strongFont;
+            // Cairo has Arabic letters; it backs up Inter for any letter Inter lacks.
+            TMP_FontAsset arabic = MakeFontAsset(cairo, null);
+            TMP_FontAsset arabicBold = MakeFontAsset(cairoBold, null) ?? arabic;
+            regularFont = MakeFontAsset(inter ?? other, arabic);
+            strongFont = MakeFontAsset(interBold ?? otherBold, arabicBold);
+            if (regularFont == null) regularFont = strongFont ?? arabic;
             if (strongFont == null) strongFont = regularFont;
             if (regularFont == null)
                 Debug.Log("[PanoramaViewer] No font in Assets/Resources/Fonts. Using the default TextMeshPro font.");
         }
 
-        static TMP_FontAsset MakeFontAsset(Font font)
+        static TMP_FontAsset MakeFontAsset(Font font, TMP_FontAsset extraFallback)
         {
             if (font == null) return null;
             TMP_FontAsset asset = TMP_FontAsset.CreateFontAsset(font);
             if (asset == null) return null;
-            // Fallback for any character the font lacks.
-            TMP_FontAsset fallback = TMP_Settings.defaultFontAsset;
-            if (fallback != null)
-            {
-                if (asset.fallbackFontAssetTable == null) asset.fallbackFontAssetTable = new List<TMP_FontAsset>();
-                asset.fallbackFontAssetTable.Add(fallback);
-            }
+            if (asset.fallbackFontAssetTable == null) asset.fallbackFontAssetTable = new List<TMP_FontAsset>();
+            if (extraFallback != null) asset.fallbackFontAssetTable.Add(extraFallback);
+            if (TMP_Settings.defaultFontAsset != null) asset.fallbackFontAssetTable.Add(TMP_Settings.defaultFontAsset);
             return asset;
         }
 
@@ -1149,28 +1152,11 @@ namespace Viewer360
             grt.anchorMax = new Vector2(1f, 0.55f);
             grt.offsetMin = grt.offsetMax = Vector2.zero;
 
-            var name = NewText(card, p.name, 38, TextAlignmentOptions.BottomLeft, true);
-            name.textWrappingMode = TextWrappingModes.NoWrap;
-            name.raycastTarget = false;
-            var nrt = name.rectTransform;
-            nrt.anchorMin = new Vector2(0, 0);
-            nrt.anchorMax = new Vector2(1, 0);
-            nrt.pivot = new Vector2(0, 0);
-            nrt.offsetMin = new Vector2(28, 68);
-            nrt.offsetMax = new Vector2(-120, 128);
-
+            // Name at the top, rooms in the middle, date at the bottom.
             string when = new DateTime(Math.Max(p.modifiedTicks, p.createdTicks), DateTimeKind.Utc).ToLocalTime().ToString("d MMM yyyy");
-            string info = p.rooms.Count + (p.rooms.Count == 1 ? " room" : " rooms") + "  ·  " + when;
-            var infoText = NewText(card, info, 26, TextAlignmentOptions.BottomLeft);
-            infoText.textWrappingMode = TextWrappingModes.NoWrap;
-            infoText.color = new Color(1, 1, 1, 0.75f);
-            infoText.raycastTarget = false;
-            var irt = infoText.rectTransform;
-            irt.anchorMin = new Vector2(0, 0);
-            irt.anchorMax = new Vector2(1, 0);
-            irt.pivot = new Vector2(0, 0);
-            irt.offsetMin = new Vector2(28, 28);
-            irt.offsetMax = new Vector2(-120, 68);
+            CardLine(card, p.name, 34, true, Color.white, 112f, 52f);
+            CardLine(card, p.rooms.Count + (p.rooms.Count == 1 ? " room" : " rooms"), 26, false, new Color(1, 1, 1, 0.85f), 72f, 38f);
+            CardLine(card, when, 24, false, new Color(1, 1, 1, 0.6f), 32f, 38f);
 
             if (p.locked)
             {
@@ -1191,6 +1177,20 @@ namespace Viewer360
             var srt = (RectTransform)settings.transform;
             srt.anchorMin = srt.anchorMax = srt.pivot = new Vector2(1, 0);
             srt.anchoredPosition = new Vector2(-20, 22);
+        }
+
+        void CardLine(RectTransform card, string text, float size, bool strong, Color color, float bottom, float height)
+        {
+            var t = NewText(card, text, size, TextAlignmentOptions.BottomLeft, strong);
+            t.textWrappingMode = TextWrappingModes.NoWrap;
+            t.color = color;
+            t.raycastTarget = false;
+            var rt = t.rectTransform;
+            rt.anchorMin = new Vector2(0, 0);
+            rt.anchorMax = new Vector2(1, 0);
+            rt.pivot = new Vector2(0, 0);
+            rt.offsetMin = new Vector2(28, bottom);
+            rt.offsetMax = new Vector2(-120, bottom + height);
         }
 
         static Rect SquareCrop(Texture tex)
@@ -1614,10 +1614,18 @@ namespace Viewer360
             // Only rooms on the same floor can be connected this way.
             var others = rooms.FindAll(r => r != currentRoom && r.data.floorId == currentRoom.data.floorId);
             if (others.Count == 0) { AddNewRoom(); return; }
+            ShowRoomPicker("Pick a room", others,
+                r => currentRoom.data.doors.Exists(d => d.targetRoomId == r.data.id) ? "Already connected" : FloorName(r.data.floorId),
+                r => ShowLinkKindDialog(r, DoorData.Door),
+                new SheetAction("Cancel", NeutralColor, CloseDialog));
+        }
 
+        // Scrolling list of rooms (thumbnail, name, a second line) with buttons under it.
+        void ShowRoomPicker(string title, List<Room> list, Func<Room, string> subtitle, Action<Room> onPick, params SheetAction[] buttons)
+        {
             const float rowH = 136f, gap = 16f;
-            float listH = Mathf.Min(others.Count * (rowH + gap) - gap, 4.5f * (rowH + gap));
-            RectTransform box = BeginDialog("Pick a room", 900, 130f + listH + 30f + 152f);
+            float listH = list.Count == 0 ? 0f : Mathf.Min(list.Count * (rowH + gap) - gap, 4.5f * (rowH + gap));
+            RectTransform box = BeginDialog(title, 900, 130f + listH + 30f + 152f);
 
             var viewport = NewRect("Viewport", box);
             viewport.anchorMin = new Vector2(0, 1);
@@ -1647,7 +1655,7 @@ namespace Viewer360
             scroll.movementType = ScrollRect.MovementType.Clamped;
             scroll.scrollSensitivity = 40f;
 
-            foreach (Room r in others)
+            foreach (Room r in list)
             {
                 Room captured = r;
                 var row = NewRect(r.data.name, content);
@@ -1657,7 +1665,7 @@ namespace Viewer360
                 bg.color = CardColor;
                 var btn = row.gameObject.AddComponent<Button>();
                 btn.targetGraphic = bg;
-                btn.onClick.AddListener(() => ShowLinkKindDialog(captured, DoorData.Door));
+                btn.onClick.AddListener(() => onPick(captured));
 
                 var frame = NewRect("Thumbnail", row);
                 frame.anchorMin = frame.anchorMax = frame.pivot = new Vector2(0, 0.5f);
@@ -1673,7 +1681,6 @@ namespace Viewer360
                 if (r.thumbnail != null) thumb.uvRect = SquareCrop(r.thumbnail);
                 thumb.raycastTarget = false;
 
-                bool linked = currentRoom.data.doors.Exists(d => d.targetRoomId == captured.data.id);
                 var name = NewText(row, r.data.name, 34, TextAlignmentOptions.BottomLeft, true);
                 name.textWrappingMode = TextWrappingModes.NoWrap;
                 name.raycastTarget = false;
@@ -1682,7 +1689,7 @@ namespace Viewer360
                 nrt.anchorMax = new Vector2(1, 1);
                 nrt.offsetMin = new Vector2(144, 0);
                 nrt.offsetMax = new Vector2(-20, -16);
-                var sub = NewText(row, linked ? "Already connected" : FloorName(r.data.floorId), 26, TextAlignmentOptions.TopLeft);
+                var sub = NewText(row, subtitle(r), 26, TextAlignmentOptions.TopLeft);
                 sub.color = MutedTextColor;
                 sub.textWrappingMode = TextWrappingModes.NoWrap;
                 sub.raycastTarget = false;
@@ -1693,7 +1700,7 @@ namespace Viewer360
                 srt.offsetMax = new Vector2(-20, -6);
             }
 
-            AddButtonRow(box, new SheetAction("Cancel", NeutralColor, CloseDialog));
+            AddButtonRow(box, buttons);
             EndDialog();
         }
 
@@ -3130,7 +3137,12 @@ namespace Viewer360
             page.layout.spacing = 28;
             page.layout.childAlignment = TextAnchor.UpperCenter;
 
-            var title = NewText(page.content, AppTitle, 84, TextAlignmentOptions.Center, true);
+            var title = NewText(page.content, AppTitle, 80, TextAlignmentOptions.Center, true);
+            title.textWrappingMode = TextWrappingModes.NoWrap;
+            title.enableAutoSizing = true; // fits narrow phones
+            title.fontSizeMin = 40;
+            title.fontSizeMax = 80;
+            title.characterSpacing = 4f;
             title.gameObject.AddComponent<LayoutElement>().preferredHeight = 110;
 
             var sub = NewText(page.content, creator ? "Creator" : "Client", 34, TextAlignmentOptions.Center);
@@ -3745,6 +3757,16 @@ namespace Viewer360
             var btn = rt.gameObject.AddComponent<Button>();
             btn.targetGraphic = img;
             if (onClick != null) btn.onClick.AddListener(onClick);
+            if (color == AccentColor)
+            {
+                // Radial gradient: the blue in the middle, a darker blue ring at the edge.
+                rt.gameObject.AddComponent<Mask>().showMaskGraphic = true;
+                var shade = NewRect("Shade", rt).gameObject.AddComponent<RawImage>();
+                Stretch(shade.rectTransform);
+                shade.texture = radialTexture;
+                shade.color = Hex(0x1D4ED8);
+                shade.raycastTarget = false;
+            }
             var text = NewText(rt, label, fontSize, TextAlignmentOptions.Center, true);
             text.textWrappingMode = TextWrappingModes.NoWrap;
             text.raycastTarget = false;
@@ -3838,6 +3860,19 @@ namespace Viewer360
                 Mathf.Min(SdSegment(p, new Vector2(0.24f, 0.31f), new Vector2(0.76f, 0.31f), 0.04f),
                 Mathf.Min(SdSegment(p, new Vector2(0.24f, 0.5f), new Vector2(0.76f, 0.5f), 0.04f),
                           SdSegment(p, new Vector2(0.24f, 0.69f), new Vector2(0.76f, 0.69f), 0.04f))), false), 0f);
+
+            // Radial shade for blue buttons: clear in the middle, solid at the edge.
+            radialTexture = new Texture2D(128, 128, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp };
+            var rpx = new Color[128 * 128];
+            for (int y = 0; y < 128; y++)
+                for (int x = 0; x < 128; x++)
+                {
+                    float dx = (x + 0.5f) / 64f - 1f, dy = (y + 0.5f) / 64f - 1f;
+                    float dist = Mathf.Sqrt(dx * dx + dy * dy);
+                    rpx[y * 128 + x] = new Color(1f, 1f, 1f, Mathf.SmoothStep(0f, 0.9f, Mathf.InverseLerp(0.25f, 1.05f, dist)));
+                }
+            radialTexture.SetPixels(rpx);
+            radialTexture.Apply(false);
 
             // Vertical gradient for the cards: opaque at the bottom, clear at the top (smooth ease).
             gradientTexture = new Texture2D(4, 128, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp };
@@ -4117,7 +4152,10 @@ namespace Viewer360
         RectTransform layoutFloorContent;
         RectTransform layoutBottom;
         TextMeshProUGUI layoutHint;
-        GameObject layoutAddButton, layoutCancelConnect;
+        GameObject layoutAddButton, layoutAddStairsButton, layoutCancelConnect;
+        RectTransform layoutArrow;           // edge arrow pointing back to the circles
+        bool layoutPanAnimating;
+        Vector2 layoutPanTarget;
         readonly List<Bubble> bubbles = new List<Bubble>();
         bool layoutOpen;
         bool hideLayoutWhenBlack;
@@ -4179,6 +4217,18 @@ namespace Viewer360
             layoutNodes = NewRect("Circles", layoutWorld);
             layoutNodes.anchorMin = layoutNodes.anchorMax = new Vector2(0.5f, 0.5f);
 
+            // Arrow on the screen edge pointing to the circles when they are out of view.
+            var arrow = MakeIconButton(root, chevronIcon, 100f, () =>
+            {
+                Vector2 c = BubblesCenter();
+                layoutPanTarget = -c * layoutZoom;
+                layoutPanAnimating = true;
+            });
+            arrow.GetComponent<Image>().color = SurfaceColor;
+            layoutArrow = (RectTransform)arrow.transform;
+            layoutArrow.anchorMin = layoutArrow.anchorMax = new Vector2(0.5f, 0.5f);
+            layoutArrow.gameObject.SetActive(false);
+
             var safe = NewSafeArea("Layout Safe Area", root);
 
             // Back (top left) and title
@@ -4211,7 +4261,7 @@ namespace Viewer360
             layoutFloorContent.sizeDelta = Vector2.zero;
             var fh = layoutFloorContent.gameObject.AddComponent<HorizontalLayoutGroup>();
             fh.spacing = 16;
-            fh.padding = new RectOffset(0, 0, 10, 56); // room under the chips for the bin button
+            fh.padding = new RectOffset(8, 8, 12, 56); // room for the white border and the bin button
             fh.childAlignment = TextAnchor.UpperCenter;
             fh.childControlWidth = true;
             fh.childControlHeight = true;
@@ -4253,6 +4303,7 @@ namespace Viewer360
             rh.childForceExpandWidth = true;
             rh.childForceExpandHeight = true;
             layoutAddButton = MakePillButton(row, "+  Add room", AccentColor, 104f, OnLayoutAddRoom).gameObject;
+            layoutAddStairsButton = MakePillButton(row, "+  Add stairs", NeutralColor, 104f, OnLayoutAddStairs).gameObject;
             layoutCancelConnect = MakePillButton(row, "Cancel", NeutralColor, 104f, CancelLayoutMode).gameObject;
             layoutButtonsRow = row.gameObject;
 
@@ -4476,7 +4527,7 @@ namespace Viewer360
                 var body = NewRect("Body", rt); // bobs in delete mode
                 Stretch(body);
 
-                if (r == layoutSelected && !layoutDeleteMode) // white border on the tapped circle
+                if ((r == layoutSelected && !layoutDeleteMode) || deleteRooms.Contains(r)) // white border: selected or picked to delete
                 {
                     var ring = NewRect("Ring", body).gameObject.AddComponent<Image>();
                     Stretch(ring.rectTransform, -10f);
@@ -4604,8 +4655,19 @@ namespace Viewer360
             foreach (FloorData f in project.floors)
             {
                 string id = f.id;
+                bool picked = deleteFloors.Contains(id);
                 var holder = NewRect("Floor " + f.name, layoutFloorContent);
-                var chip = MakePillButton(holder, f.name, f.id == layoutFloorId ? AccentColor : NeutralColor, 84f, () => OnFloorChipClicked(id), 30f);
+                var body = NewRect("Body", holder); // bobs in delete mode
+                Stretch(body);
+                if (picked) // white border around the floor button
+                {
+                    var ring = NewRect("Ring", body).gameObject.AddComponent<Image>();
+                    Stretch(ring.rectTransform, -6f);
+                    Pill(ring, 96f);
+                    ring.color = Color.white;
+                    ring.raycastTarget = false;
+                }
+                var chip = MakePillButton(body, f.name, f.id == layoutFloorId ? AccentColor : NeutralColor, 84f, () => OnFloorChipClicked(id), 30f);
                 var crt = (RectTransform)chip.transform;
                 Stretch(crt);
                 float w = chip.GetComponentInChildren<TextMeshProUGUI>().GetPreferredValues(f.name).x + 80f;
@@ -4613,9 +4675,9 @@ namespace Viewer360
                 le.preferredWidth = Mathf.Max(200f, w);
                 le.preferredHeight = 84f;
                 chipFloors[chip.gameObject] = id;
-                if (deleteFloors.Contains(id))
+                if (picked)
                 {
-                    bobbing.Add(crt);
+                    bobbing.Add(body);
                     AddDeleteBin(crt, 60f);
                 }
             }
@@ -4677,12 +4739,13 @@ namespace Viewer360
         {
             bool edit = CanEdit;
             bool deleting = edit && layoutDeleteMode;
-            bool linking = edit && layoutLinkMode != null && layoutConnectFrom != null;
+            bool linking = edit && layoutLinkMode != null && (layoutConnectFrom != null || layoutLinkMode == "stairs");
             bool selected = edit && !deleting && !linking && layoutSelected != null;
             layoutActionBar.gameObject.SetActive(selected);
             layoutHint.gameObject.SetActive(!selected);
             layoutButtonsRow.SetActive(edit && !selected);
             layoutAddButton.SetActive(edit && !deleting && !linking && !selected);
+            layoutAddStairsButton.SetActive(edit && !deleting && !linking && !selected);
             layoutCancelConnect.SetActive(deleting || linking);
             float width = Mathf.Min(1000f, SafeWidth() - 60f);
             layoutBottom.sizeDelta = new Vector2(width, selected ? 160f : edit ? 250f : 130f);
@@ -4691,6 +4754,8 @@ namespace Viewer360
             hrt.offsetMax = new Vector2(-36, -16f);
             if (deleting)
                 layoutHint.text = "Tap more circles or floors to select them. Tap a red bin to delete.";
+            else if (linking && layoutLinkMode == "stairs")
+                layoutHint.text = "Tap the room where the stairs start.";
             else if (linking && layoutLinkMode == "connect")
                 layoutHint.text = "Tap a room to connect it with <b>" + layoutConnectFrom.data.name + "</b>. Switch floor to join with stairs.";
             else if (linking)
@@ -4798,10 +4863,47 @@ namespace Viewer360
             float tile = GridTile * layoutZoom;
             layoutGrid.uvRect = new Rect((-size.x / 2f - layoutPan.x) / tile, (-size.y / 2f - layoutPan.y) / tile, size.x / tile, size.y / tile);
 
+            if (layoutPanAnimating)
+            {
+                layoutPan = Vector2.Lerp(layoutPan, layoutPanTarget, 1f - Mathf.Exp(-Time.unscaledDeltaTime * 10f));
+                if ((layoutPan - layoutPanTarget).sqrMagnitude < 1f) { layoutPan = layoutPanTarget; layoutPanAnimating = false; }
+            }
+            UpdateLayoutArrow(size);
+
             // Light idle bob for items picked for deleting.
             float t = Time.unscaledTime;
             for (int i = 0; i < bobbing.Count; i++)
                 if (bobbing[i] != null) bobbing[i].anchoredPosition = new Vector2(0f, Mathf.Sin(t * 7f + i * 1.3f) * 5f);
+        }
+
+        Vector2 BubblesCenter()
+        {
+            if (bubbles.Count == 0) return Vector2.zero;
+            Vector2 sum = Vector2.zero;
+            foreach (Bubble b in bubbles) sum += b.rect.anchoredPosition;
+            return sum / bubbles.Count;
+        }
+
+        // Shown only when no circle is on screen; sits on the edge in the direction of the circles.
+        void UpdateLayoutArrow(Vector2 size)
+        {
+            float bottom = layoutBottom.sizeDelta.y + 60f, top = 340f, side = 70f;
+            var view = new Rect(-size.x / 2f, -size.y / 2f + bottom, size.x, size.y - bottom - top);
+            bool anyVisible = false;
+            foreach (Bubble b in bubbles)
+                if (view.Contains(layoutPan + b.rect.anchoredPosition * layoutZoom)) { anyVisible = true; break; }
+            bool show = bubbles.Count > 0 && !anyVisible;
+            if (layoutArrow.gameObject.activeSelf != show) layoutArrow.gameObject.SetActive(show);
+            if (!show) return;
+
+            Vector2 from = view.center;
+            Vector2 dir = (layoutPan + BubblesCenter() * layoutZoom - from).normalized;
+            if (dir == Vector2.zero) dir = Vector2.up;
+            float tx = dir.x > 0f ? (view.xMax - side - from.x) / dir.x : dir.x < 0f ? (view.xMin + side - from.x) / dir.x : float.MaxValue;
+            float ty = dir.y > 0f ? (view.yMax - side - from.y) / dir.y : dir.y < 0f ? (view.yMin + side - from.y) / dir.y : float.MaxValue;
+            layoutArrow.anchoredPosition = from + dir * Mathf.Max(0f, Mathf.Min(tx, ty));
+            // The chevron points left; turn it toward the circles.
+            layoutArrow.Find("Icon").localEulerAngles = new Vector3(0, 0, Mathf.Atan2(dir.y, dir.x) * Mathf.Rad2Deg + 180f);
         }
 
         string FloorChipAt(Vector2 screen)
@@ -4895,6 +4997,7 @@ namespace Viewer360
 
             if (down)
             {
+                layoutPanAnimating = false; // the finger takes over
                 layoutLongPressed = false;
                 layoutMoved = false;
                 layoutPressTime = Time.unscaledTime;
@@ -4996,6 +5099,14 @@ namespace Viewer360
                 return;
             }
 
+            if (layoutLinkMode == "stairs")
+            {
+                layoutLinkMode = null;
+                RebuildLayout();
+                if (b != null) ShowStairsFloorDialog(b.room);
+                return;
+            }
+
             if (layoutLinkMode != null)
             {
                 if (b != null && b.room != layoutConnectFrom) LinkRooms(layoutConnectFrom, b.room);
@@ -5007,6 +5118,80 @@ namespace Viewer360
 
             layoutSelected = b != null ? b.room : null;
             RebuildLayout();
+        }
+
+        // "+ Add stairs": start room on this floor -> another floor -> a room there (or a new one).
+        void OnLayoutAddStairs()
+        {
+            if (!CanEdit) return;
+            var here = rooms.FindAll(r => r.data.floorId == layoutFloorId);
+            if (here.Count == 0) { ShowHint("Add a room on this floor first.", 3f); return; }
+            if (here.Count == 1) { ShowStairsFloorDialog(here[0]); return; }
+            layoutSelected = null;
+            layoutConnectFrom = null;
+            layoutLinkMode = "stairs";
+            RebuildLayout();
+        }
+
+        void ShowStairsFloorDialog(Room from)
+        {
+            const int cols = 3;
+            const float chipH = 96f, gap = 16f, innerWidth = 820f;
+            var floors = project.floors.FindAll(f => f.id != from.data.floorId);
+            int chipRows = (floors.Count + 1 + cols - 1) / cols;
+            float chipsHeight = chipRows * chipH + (chipRows - 1) * gap;
+            RectTransform box = BeginDialog("Stairs from " + from.data.name, 900, 130f + 56f + chipsHeight + 36f + 152f);
+            float y = -125f;
+            AddSectionLabel(box, "Go to floor", ref y);
+            var chips = NewRect("Floors", box);
+            chips.anchorMin = new Vector2(0, 1);
+            chips.anchorMax = new Vector2(1, 1);
+            chips.offsetMin = new Vector2(40, y - chipsHeight);
+            chips.offsetMax = new Vector2(-40, y);
+            var grid = chips.gameObject.AddComponent<GridLayoutGroup>();
+            grid.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
+            grid.constraintCount = cols;
+            grid.spacing = new Vector2(gap, gap);
+            grid.cellSize = new Vector2(Mathf.Floor((innerWidth - gap * (cols - 1)) / cols), chipH);
+            foreach (FloorData f in floors)
+            {
+                string id = f.id;
+                MakePillButton(chips, f.name, NeutralColor, chipH, () => ShowStairsRoomDialog(from, id), 30f);
+            }
+            MakePillButton(chips, "+  Add floor", new Color(1, 1, 1, 0.08f), chipH, () =>
+            {
+                var f = new FloorData { id = ProjectStore.NewId(), name = NextFloorName() };
+                project.floors.Add(f);
+                MarkDirty();
+                RefreshRoomList();
+                RebuildLayout();
+                ShowStairsRoomDialog(from, f.id);
+            }, 30f);
+            AddButtonRow(box, new SheetAction("Cancel", NeutralColor, CloseDialog));
+            EndDialog();
+        }
+
+        void ShowStairsRoomDialog(Room from, string floorId)
+        {
+            var list = rooms.FindAll(r => r.data.floorId == floorId);
+            ShowRoomPicker("Stairs to " + FloorName(floorId), list,
+                r => Connected(from, r) ? "Already connected" : FloorName(floorId),
+                r => { CloseDialog(); FinishStairs(from, r); },
+                new SheetAction("Back", NeutralColor, () => ShowStairsFloorDialog(from)),
+                new SheetAction("+  New room", AccentColor, () =>
+                {
+                    CloseDialog();
+                    FinishStairs(from, CreateEmptyRoom(floorId));
+                }));
+        }
+
+        void FinishStairs(Room from, Room to)
+        {
+            if (Connected(from, to)) { ShowHint("<b>" + from.data.name + "</b> and <b>" + to.data.name + "</b> are already connected.", 3f); return; }
+            ConnectRooms(from, to); // different floors: stairs both ways
+            RefreshRoomList();
+            RebuildLayout();
+            ShowHint("Stairs added from <b>" + from.data.name + "</b> to <b>" + to.data.name + "</b> (" + FloorName(to.data.floorId) + ").", 3f);
         }
 
         void LinkRooms(Room from, Room to)
@@ -5258,6 +5443,7 @@ namespace Viewer360
         void OnDestroy()
         {
             if (layoutGridTexture != null) Destroy(layoutGridTexture);
+            if (radialTexture != null) Destroy(radialTexture);
             if (currentTexture != null) Destroy(currentTexture);
             foreach (Room r in rooms) if (r.thumbnail != null) Destroy(r.thumbnail);
             foreach (Texture2D t in homeThumbs) if (t != null) Destroy(t);
