@@ -337,6 +337,7 @@ namespace Viewer360
 
         const string PrefSensitivity = "viewer.sensitivity";
         const string PrefCreatorMode = "viewer.creatorMode";
+        const string PrefArabic = "viewer.arabic";
 
         class Room
         {
@@ -609,6 +610,7 @@ namespace Viewer360
             vrSeparation = PlayerPrefs.GetFloat(PrefVrSeparation, 0.5f);
             vrFov = PlayerPrefs.GetFloat(PrefVrFov, 85f);
             creatorMode = PlayerPrefs.GetInt(PrefCreatorMode, 1) == 1;
+            arabic = PlayerPrefs.GetInt(PrefArabic, 0) == 1;
             modeAnim = creatorMode ? 1f : 0f;
 
             LoadFonts();
@@ -1238,9 +1240,9 @@ namespace Viewer360
             foreach (HomePageUI page in homePages)
             {
                 page.emptyText.gameObject.SetActive(projects.Count == 0);
-                page.emptyText.text = page.creator
+                SetText(page.emptyText, page.creator
                     ? "No projects yet.\nTap <b>New project</b> to start, or <b>Import</b> a project file."
-                    : "No projects yet.\nTap <b>Import</b> to open a project file you received.";
+                    : "No projects yet.\nTap <b>Import</b> to open a project file you received.");
             }
 
             foreach (ProjectData p in projects)
@@ -1299,9 +1301,9 @@ namespace Viewer360
             grt.offsetMin = grt.offsetMax = Vector2.zero;
 
             // Name at the top, rooms in the middle, date at the bottom.
-            string when = new DateTime(Math.Max(p.modifiedTicks, p.createdTicks), DateTimeKind.Utc).ToLocalTime().ToString("d MMM yyyy");
+            string when = new DateTime(Math.Max(p.modifiedTicks, p.createdTicks), DateTimeKind.Utc).ToLocalTime().ToString(arabic ? "d/M/yyyy" : "d MMM yyyy");
             CardLine(card, p.name, 34, true, Color.white, 112f, 52f);
-            CardLine(card, p.rooms.Count + (p.rooms.Count == 1 ? " room" : " rooms"), 26, false, new Color(1, 1, 1, 0.85f), 72f, 38f);
+            CardLine(card, T(p.rooms.Count == 1 ? "{0} room" : "{0} rooms", p.rooms.Count), 26, false, new Color(1, 1, 1, 0.85f), 72f, 38f);
             CardLine(card, when, 24, false, new Color(1, 1, 1, 0.6f), 32f, 38f);
 
             if (p.locked)
@@ -2018,8 +2020,8 @@ namespace Viewer360
         {
             bool stairs = kind == DoorData.Stairs;
             reticleImage.sprite = stairs ? stairsIcon : doorIcon;
-            placeButtonText.text = stairs ? "Place stairs" : "Place door";
-            placementText.text = message;
+            SetText(placeButtonText, stairs ? "Place stairs" : "Place door");
+            SetText(placementText, message);
         }
 
         void BeginForwardPlacement(Room room)
@@ -2706,13 +2708,13 @@ namespace Viewer360
             reticle.SetActive(placing);
             placementBar.SetActive(placing);
             cancelButton.SetActive(placing);
-            cancelButtonText.text = mode == Mode.PlacingForwardDoor ? "Cancel" : "Later";
+            SetText(cancelButtonText, mode == Mode.PlacingForwardDoor ? "Cancel" : "Later");
 
             bool empty = project != null && rooms.Count == 0 && pendingRoom == null;
             emptyStateText.gameObject.SetActive(empty);
-            emptyStateText.text = CanEdit
+            SetText(emptyStateText, CanEdit
                 ? "Open the menu (top right) and tap <b>Add room</b> to import your first 360° photo."
-                : "This project has no rooms yet.";
+                : "This project has no rooms yet.");
         }
 
         void SetMenuOpen(bool open)
@@ -2787,7 +2789,7 @@ namespace Viewer360
         {
             // In Layout, sit under the floor buttons so they stay visible.
             ((RectTransform)hintBox.transform).anchoredPosition = new Vector2(0, layoutOpen ? -330f : -180f);
-            hintText.text = message;
+            SetText(hintText, message);
             hintBox.SetActive(true);
             hintHideTime = seconds > 0f ? Time.unscaledTime + seconds : -1f;
         }
@@ -3472,7 +3474,7 @@ namespace Viewer360
             placeholder.raycastTarget = false;
             Stretch(placeholder.rectTransform);
 
-            var text = NewText(area, "", 40, TextAlignmentOptions.MidlineLeft);
+            var text = NewText(area, "", 40, TextAlignmentOptions.MidlineLeft, false, true);
             text.textWrappingMode = TextWrappingModes.NoWrap;
             text.overflowMode = TextOverflowModes.Overflow;
             Stretch(text.rectTransform);
@@ -3563,6 +3565,10 @@ namespace Viewer360
 
             // Mode switch floats at the bottom (does not slide or scroll).
             BuildModeSwitch(safe);
+
+            var lang = (RectTransform)MakeLanguageButton(safe).transform;
+            lang.anchorMin = lang.anchorMax = lang.pivot = new Vector2(1, 1);
+            lang.anchoredPosition = new Vector2(-30, -30);
         }
 
         HomePageUI BuildHomePage(bool creator)
@@ -3733,6 +3739,7 @@ namespace Viewer360
             moonImage.rectTransform.anchoredPosition = new Vector2(20, 0);
             dayNightButton = dn.gameObject;
             topGroup = topBar.gameObject.AddComponent<CanvasGroup>();
+            MakeLanguageButton(topBar);
 
             var vr = MakeIconButton(topBar, vrIcon, 112f, OnVrButton);
             vr.GetComponent<Image>().color = SurfaceColor;
@@ -4226,13 +4233,279 @@ namespace Viewer360
             rt.offsetMax = new Vector2(-padding, -padding);
         }
 
-        TextMeshProUGUI NewText(Transform parent, string text, float size, TextAlignmentOptions align, bool strong = false)
+        // =====================================================================
+        // Language: English / Arabic. Only app text changes; the title and
+        // anything the user typed (names) stay as they are.
+        // =====================================================================
+
+        static readonly string[] ArabicText =
         {
-            var tmp = NewRect("Text", parent).gameObject.AddComponent<TextMeshProUGUI>();
+            "Saved.", "تم الحفظ.",
+            "Add a 360° photo to every room first.", "أضف صورة 360° لكل غرفة أولاً.",
+            "No projects yet.\nTap <b>New project</b> to start, or <b>Import</b> a project file.", "لا توجد مشاريع بعد.\nاضغط <b>مشروع جديد</b> للبدء، أو <b>استيراد</b> لفتح ملف مشروع.",
+            "No projects yet.\nTap <b>Import</b> to open a project file you received.", "لا توجد مشاريع بعد.\nاضغط <b>استيراد</b> لفتح ملف مشروع استلمته.",
+            "{0} room", "{0} غرفة",
+            "{0} rooms", "{0} غرف",
+            "{0} floor", "{0} طابق",
+            "{0} floors", "{0} طوابق",
+            "{0} and {1}", "{0} و{1}",
+            "View only", "عرض فقط",
+            "Rename", "إعادة تسمية",
+            "Project name", "اسم المشروع",
+            "Type a name", "اكتب اسماً",
+            "Change thumbnail", "تغيير الصورة المصغرة",
+            "Could not open that image. Try a JPG or PNG.", "تعذر فتح الصورة. جرّب JPG أو PNG.",
+            "Export", "تصدير",
+            "Delete", "حذف",
+            "Delete project?", "حذف المشروع؟",
+            "\"{0}\" and all its rooms will be removed from this device. This cannot be undone.", "سيُحذف \"{0}\" وكل غرفه من هذا الجهاز. لا يمكن التراجع عن ذلك.",
+            "New project", "مشروع جديد",
+            "Thumbnail (optional)", "الصورة المصغرة (اختياري)",
+            "Choose image", "اختر صورة",
+            "Cancel", "إلغاء",
+            "Create", "إنشاء",
+            "Could not create the project.", "تعذر إنشاء المشروع.",
+            "Importing...", "جارٍ الاستيراد...",
+            "Imported \"{0}\" (view only).", "تم استيراد \"{0}\" (عرض فقط).",
+            "Could not import that file.", "تعذر استيراد هذا الملف.",
+            "This is not a project file.", "هذا ليس ملف مشروع.",
+            "This file was made with a newer version of the app. Please update.", "هذا الملف من إصدار أحدث من التطبيق. يرجى التحديث.",
+            "Export is not supported on this device.", "التصدير غير مدعوم على هذا الجهاز.",
+            "Preparing export...", "جارٍ تجهيز التصدير...",
+            "Export failed.", "فشل التصدير.",
+            "Project exported.", "تم تصدير المشروع.",
+            "Export cancelled.", "تم إلغاء التصدير.",
+            "Save changes?", "حفظ التغييرات؟",
+            "You have unsaved changes in \"{0}\".", "لديك تغييرات غير محفوظة في \"{0}\".",
+            "Discard", "تجاهل",
+            "Save", "حفظ",
+            "Could not save. Is the device storage full?", "تعذر الحفظ. هل مساحة الجهاز ممتلئة؟",
+            "Save and export?", "حفظ وتصدير؟",
+            "Your changes will be saved before exporting.", "سيتم حفظ تغييراتك قبل التصدير.",
+            "Save & export", "حفظ وتصدير",
+            "Add room", "إضافة غرفة",
+            "New room (pick photo)", "غرفة جديدة (اختر صورة)",
+            "Existing room", "غرفة موجودة",
+            "Pick a room", "اختر غرفة",
+            "Already connected", "متصلة بالفعل",
+            "Connect to {0}", "ربط مع {0}",
+            "Connect with", "الربط عبر",
+            "Door", "باب",
+            "Stairs", "درج",
+            "Back", "رجوع",
+            "Continue", "متابعة",
+            "Where is {0}?", "أين {0}؟",
+            "Floor (doors stay on this floor)", "الطابق (الأبواب تبقى في هذا الطابق)",
+            "Floor", "الطابق",
+            "+  Add floor", "+  إضافة طابق",
+            "Place stairs", "ضع الدرج",
+            "Place door", "ضع الباب",
+            "Drag to move the photo until the door icon sits on the door to <b>{0}</b>, then tap Place door.", "اسحب الصورة حتى تصبح أيقونة الباب فوق الباب المؤدي إلى <b>{0}</b>، ثم اضغط ضع الباب.",
+            "Drag to move the photo until the stairs icon sits on the stairs to <b>{0}</b>, then tap Place stairs.", "اسحب الصورة حتى تصبح أيقونة الدرج فوق الدرج المؤدي إلى <b>{0}</b>، ثم اضغط ضع الدرج.",
+            "Tap the door to go to <b>{0}</b>.", "اضغط على الباب للذهاب إلى <b>{0}</b>.",
+            "Tap the stairs to go to <b>{0}</b>.", "اضغط على الدرج للذهاب إلى <b>{0}</b>.",
+            "Door placed. Drag to look around.", "تم وضع الباب. اسحب للنظر حولك.",
+            "Stairs placed. Drag to look around.", "تم وضع الدرج. اسحب للنظر حولك.",
+            "<b>{0}</b> has no 360° photo yet.", "<b>{0}</b> ليس لها صورة 360° بعد.",
+            "Place the door to <b>{0}</b>: drag until the door icon sits on it, then tap Place door.", "ضع الباب المؤدي إلى <b>{0}</b>: اسحب حتى تصبح أيقونة الباب فوقه، ثم اضغط ضع الباب.",
+            "Place the stairs to <b>{0}</b>: drag until the stairs icon sits on it, then tap Place stairs.", "ضع الدرج المؤدي إلى <b>{0}</b>: اسحب حتى تصبح أيقونة الدرج فوقه، ثم اضغط ضع الدرج.",
+            "Could not load {0}.", "تعذر تحميل {0}.",
+            "Are you sure?", "هل أنت متأكد؟",
+            "Switch to VR? Put your phone in a VR headset. Tap the screen to show the buttons.", "التبديل إلى الواقع الافتراضي؟ ضع هاتفك في نظارة VR. اضغط على الشاشة لإظهار الأزرار.",
+            "Enter VR", "دخول VR",
+            "Later", "لاحقاً",
+            "Open the menu (top right) and tap <b>Add room</b> to import your first 360° photo.", "افتح القائمة (أعلى اليمين) واضغط <b>إضافة غرفة</b> لاستيراد أول صورة 360°.",
+            "This project has no rooms yet.", "لا توجد غرف في هذا المشروع بعد.",
+            "No rooms yet. Tap Add room to import a 360° photo.", "لا توجد غرف بعد. اضغط إضافة غرفة لاستيراد صورة 360°.",
+            "No rooms yet.", "لا توجد غرف بعد.",
+            "Floor name", "اسم الطابق",
+            "Room name", "اسم الغرفة",
+            "Crop thumbnail", "قص الصورة المصغرة",
+            "Add night photo", "إضافة صورة ليلية",
+            "Change night photo", "تغيير الصورة الليلية",
+            "Remove night photo", "إزالة الصورة الليلية",
+            "This room has no night photo.", "لا توجد صورة ليلية لهذه الغرفة.",
+            "Could not save the thumbnail.", "تعذر حفظ الصورة المصغرة.",
+            "Drag to move  ·  pinch to zoom", "اسحب للتحريك  ·  قرّب بإصبعين للتكبير",
+            "Creator", "المصمم",
+            "Client", "العميل",
+            "+  New project", "+  مشروع جديد",
+            "Import", "استيراد",
+            "Home", "الرئيسية",
+            "Layout", "المخطط",
+            "+  Add room", "+  إضافة غرفة",
+            "+  Add stairs", "+  إضافة درج",
+            "Look sensitivity", "حساسية النظر",
+            "VR: distance between the two views", "VR: المسافة بين الصورتين",
+            "VR: field of view", "VR: مجال الرؤية",
+            "View", "عرض",
+            "Image", "صورة",
+            "Size", "الحجم",
+            "Color", "اللون",
+            "Connect", "ربط",
+            "Disconnect", "فصل",
+            "Add 360 photos first", "أضف صور 360 أولاً",
+            "These rooms need a 360° photo: <b>{0}</b>. Tap a room to add its photo, or delete it.", "هذه الغرف تحتاج صورة 360°: <b>{0}</b>. اضغط على غرفة لإضافة صورتها، أو احذفها.",
+            "OK", "حسناً",
+            "No photo", "بلا صورة",
+            "Small", "صغير",
+            "Medium", "متوسط",
+            "Large", "كبير",
+            "XL", "كبير جداً",
+            "Tap more circles or floors to select them. Tap a red bin to delete.", "اضغط دوائر أو طوابق أخرى لتحديدها. اضغط سلة الحذف الحمراء للحذف.",
+            "Tap the room where the stairs start.", "اضغط على الغرفة التي يبدأ منها الدرج.",
+            "Tap a room to connect it with <b>{0}</b>. Switch floor to join with stairs.", "اضغط على غرفة لربطها مع <b>{0}</b>. بدّل الطابق للربط بدرج.",
+            "Tap a connected room to disconnect it from <b>{0}</b>.", "اضغط على غرفة متصلة لفصلها عن <b>{0}</b>.",
+            "Tap a circle to select it · hold to delete · drag to move", "اضغط دائرة لتحديدها · اضغط مطولاً للحذف · اسحب للتحريك",
+            "Tap a room to view it in 360°", "اضغط على غرفة لعرضها بـ 360°",
+            "Keep at least one floor.", "أبقِ طابقاً واحداً على الأقل.",
+            "This deletes {0}.", "سيتم حذف {0}.",
+            "The 1 room on the deleted floors will be deleted too.", "وسيتم حذف غرفة واحدة في الطوابق المحذوفة أيضاً.",
+            "The {0} rooms on the deleted floors will be deleted too.", "وسيتم حذف {0} غرف في الطوابق المحذوفة أيضاً.",
+            "Delete {0}?", "حذف {0}؟",
+            "Add a room on this floor first.", "أضف غرفة في هذا الطابق أولاً.",
+            "Stairs from {0}", "درج من {0}",
+            "Go to floor", "إلى الطابق",
+            "Stairs to {0}", "درج إلى {0}",
+            "+  New room", "+  غرفة جديدة",
+            "<b>{0}</b> and <b>{1}</b> are already connected.", "<b>{0}</b> و<b>{1}</b> متصلتان بالفعل.",
+            "Stairs added from <b>{0}</b> to <b>{1}</b> ({2}).", "تمت إضافة درج من <b>{0}</b> إلى <b>{1}</b> ({2}).",
+            "Connected <b>{0}</b> and <b>{1}</b>.", "تم ربط <b>{0}</b> و<b>{1}</b>.",
+            "<b>{0}</b> and <b>{1}</b> are not connected.", "<b>{0}</b> و<b>{1}</b> غير متصلتين.",
+            "Disconnected <b>{0}</b> and <b>{1}</b>.", "تم فصل <b>{0}</b> و<b>{1}</b>.",
+            "Add a 360° photo to <b>{0}</b> first.", "أضف صورة 360° إلى <b>{0}</b> أولاً.",
+            "<b>{0}</b> is not connected to any room.", "<b>{0}</b> غير متصلة بأي غرفة.",
+            "Delete room?", "حذف الغرفة؟",
+            "\"{0}\" and its doors will be removed.", "سيتم حذف \"{0}\" وأبوابها.",
+            "Night: rooms with a night photo show it.", "ليل: الغرف التي لها صورة ليلية تعرضها.",
+            "Day", "نهار",
+            "Night photo added to <b>{0}</b>. Use the sun / moon button to switch.", "تمت إضافة صورة ليلية إلى <b>{0}</b>. استخدم زر الشمس / القمر للتبديل.",
+            "Could not add the night photo.", "تعذر إضافة الصورة الليلية.",
+            "Done", "تم",
+            "Added <b>{0}</b>. Tap it to add a 360° photo.", "تمت إضافة <b>{0}</b>. اضغط عليها لإضافة صورة 360°.",
+        };
+
+        bool arabic;
+        static Dictionary<string, string> arExact;
+        static List<KeyValuePair<System.Text.RegularExpressions.Regex, string>> arTemplates;
+        readonly Dictionary<TMP_Text, string> liveTexts = new Dictionary<TMP_Text, string>();
+        readonly List<TextMeshProUGUI> langLabels = new List<TextMeshProUGUI>();
+        Sprite globeIcon;
+
+        static void BuildArabic()
+        {
+            if (arExact != null) return;
+            arExact = new Dictionary<string, string>();
+            arTemplates = new List<KeyValuePair<System.Text.RegularExpressions.Regex, string>>();
+            for (int i = 0; i + 1 < ArabicText.Length; i += 2)
+            {
+                string en = ArabicText[i];
+                arExact[en] = ArabicText[i + 1];
+                if (!en.Contains("{0}")) continue;
+                string pattern = "^" + System.Text.RegularExpressions.Regex.Replace(
+                    System.Text.RegularExpressions.Regex.Escape(en), @"\\\{\d}", "(.*?)") + "$";
+                arTemplates.Add(new KeyValuePair<System.Text.RegularExpressions.Regex, string>(
+                    new System.Text.RegularExpressions.Regex(pattern, System.Text.RegularExpressions.RegexOptions.Singleline), ArabicText[i + 1]));
+            }
+        }
+
+        static bool Translatable(string en)
+        {
+            if (string.IsNullOrEmpty(en)) return false;
+            BuildArabic();
+            if (arExact.ContainsKey(en)) return true;
+            foreach (var t in arTemplates) if (t.Key.IsMatch(en)) return true;
+            return false;
+        }
+
+        // English text -> the current language. Names inside {0} patterns are kept as typed.
+        string T(string en)
+        {
+            if (!arabic || string.IsNullOrEmpty(en)) return en;
+            BuildArabic();
+            string ar;
+            if (arExact.TryGetValue(en, out ar)) return ar;
+            foreach (var t in arTemplates)
+            {
+                var m = t.Key.Match(en);
+                if (!m.Success) continue;
+                string result = t.Value;
+                for (int i = 1; i < m.Groups.Count; i++) result = result.Replace("{" + (i - 1) + "}", m.Groups[i].Value);
+                return result;
+            }
+            return en;
+        }
+
+        string T(string en, params object[] args) { return string.Format(T(en), args); }
+
+        // Sets a text and remembers its English so a language switch can redo it.
+        void SetText(TMP_Text t, string en)
+        {
+            if (Translatable(en)) liveTexts[t] = en;
+            else liveTexts.Remove(t);
+            t.text = T(en);
+            if (liveTexts.Count > 1500) PruneLiveTexts();
+        }
+
+        void PruneLiveTexts()
+        {
+            var dead = new List<TMP_Text>();
+            foreach (var kv in liveTexts) if (kv.Key == null) dead.Add(kv.Key);
+            foreach (TMP_Text t in dead) liveTexts.Remove(t);
+        }
+
+        void SetLanguage(bool toArabic)
+        {
+            arabic = toArabic;
+            PlayerPrefs.SetInt(PrefArabic, arabic ? 1 : 0);
+            PruneLiveTexts();
+            foreach (var kv in liveTexts) kv.Key.text = T(kv.Value);
+            foreach (TextMeshProUGUI l in langLabels) if (l != null) l.text = arabic ? "AR" : "EN";
+            if (project == null) RefreshProjectList();
+            else
+            {
+                RefreshMenu();
+                RefreshUI();
+                if (layoutOpen) RebuildLayout();
+            }
+        }
+
+        // Round globe button with EN / AR under the globe.
+        Button MakeLanguageButton(Transform parent)
+        {
+            var b = MakeIconButton(parent, globeIcon, 112f, () => SetLanguage(!arabic));
+            b.GetComponent<Image>().color = SurfaceColor;
+            var icon = (RectTransform)b.transform.Find("Icon");
+            icon.sizeDelta = new Vector2(50, 50);
+            icon.anchoredPosition = new Vector2(0, 13);
+            var t = NewText(b.transform, arabic ? "AR" : "EN", 24, TextAlignmentOptions.Center, true);
+            t.raycastTarget = false;
+            t.textWrappingMode = TextWrappingModes.NoWrap;
+            t.rectTransform.anchorMin = t.rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
+            t.rectTransform.sizeDelta = new Vector2(100, 30);
+            t.rectTransform.anchoredPosition = new Vector2(0, -27);
+            langLabels.Add(t);
+            return b;
+        }
+
+        // plain: a normal TextMeshPro (input fields); everything else gets Arabic letter joining.
+        TextMeshProUGUI NewText(Transform parent, string text, float size, TextAlignmentOptions align, bool strong = false, bool plain = false)
+        {
+            var go = NewRect("Text", parent).gameObject;
+            TextMeshProUGUI tmp;
+            if (plain) tmp = go.AddComponent<TextMeshProUGUI>();
+            else
+            {
+                var rtl = go.AddComponent<RTLTMPro.RTLTextMeshPro>();
+                rtl.Farsi = false;
+                rtl.PreserveNumbers = true;
+                rtl.FixTags = true;
+                tmp = rtl;
+            }
             TMP_FontAsset font = strong ? strongFont : regularFont;
             if (font != null) tmp.font = font;
             if (strong && (font == null || strongFont == regularFont)) tmp.fontStyle = FontStyles.Bold;
-            tmp.text = text;
+            SetText(tmp, text);
             tmp.fontSize = size;
             tmp.alignment = align;
             tmp.color = TextColor;
@@ -4341,6 +4614,11 @@ namespace Viewer360
                 -SdCircle(p, new Vector2(0.33f, 0.53f), 0.085f),
                 -SdCircle(p, new Vector2(0.67f, 0.53f), 0.085f)), false), 0f);
             screenIcon = MakeSprite(Rasterize(128, p => Mathf.Abs(SdBox(p, mid, new Vector2(0.36f, 0.22f), 0.05f)) - 0.035f, false), 0f);
+            globeIcon = MakeSprite(Rasterize(128, p => Mathf.Min(
+                Mathf.Abs(SdCircle(p, mid, 0.34f)) - 0.035f,
+                Mathf.Abs(new Vector2((p.x - 0.5f) / 0.45f, p.y - 0.5f).magnitude - 0.34f) * 0.45f - 0.03f,
+                SdSegment(p, new Vector2(0.18f, 0.5f), new Vector2(0.82f, 0.5f), 0.03f),
+                SdSegment(p, new Vector2(0.5f, 0.17f), new Vector2(0.5f, 0.83f), 0.03f)), false), 0f);
             ringSprite = MakeSprite(Rasterize(128, p => Mathf.Abs(SdCircle(p, mid, 0.42f)) - 0.07f, false), 0f);
             moonIcon = MakeSprite(Rasterize(128, p =>
                 Mathf.Max(SdCircle(p, new Vector2(0.5f, 0.5f), 0.34f), -SdCircle(p, new Vector2(0.66f, 0.62f), 0.29f)), false), 0f);
@@ -5274,17 +5552,17 @@ namespace Viewer360
             hrt.offsetMin = new Vector2(36, edit ? -110f : -114f);
             hrt.offsetMax = new Vector2(-36, -16f);
             if (deleting)
-                layoutHint.text = "Tap more circles or floors to select them. Tap a red bin to delete.";
+                SetText(layoutHint, "Tap more circles or floors to select them. Tap a red bin to delete.");
             else if (linking && layoutLinkMode == "stairs")
-                layoutHint.text = "Tap the room where the stairs start.";
+                SetText(layoutHint, "Tap the room where the stairs start.");
             else if (linking && layoutLinkMode == "connect")
-                layoutHint.text = "Tap a room to connect it with <b>" + layoutConnectFrom.data.name + "</b>. Switch floor to join with stairs.";
+                SetText(layoutHint, "Tap a room to connect it with <b>" + layoutConnectFrom.data.name + "</b>. Switch floor to join with stairs.");
             else if (linking)
-                layoutHint.text = "Tap a connected room to disconnect it from <b>" + layoutConnectFrom.data.name + "</b>.";
+                SetText(layoutHint, "Tap a connected room to disconnect it from <b>" + layoutConnectFrom.data.name + "</b>.");
             else if (edit)
-                layoutHint.text = "Tap a circle to select it · hold to delete · drag to move";
+                SetText(layoutHint, "Tap a circle to select it · hold to delete · drag to move");
             else
-                layoutHint.text = "Tap a room to view it in 360°";
+                SetText(layoutHint, "Tap a room to view it in 360°");
         }
 
         void ResetLayoutModes()
@@ -5343,12 +5621,12 @@ namespace Viewer360
             var doomed = rooms.FindAll(r => deleteRooms.Contains(r) || deleteFloors.Contains(r.data.floorId));
             int extra = doomed.FindAll(r => !deleteRooms.Contains(r)).Count;
             var parts = new List<string>();
-            if (deleteRooms.Count > 0) parts.Add(deleteRooms.Count + (deleteRooms.Count == 1 ? " room" : " rooms"));
-            if (deleteFloors.Count > 0) parts.Add(deleteFloors.Count + (deleteFloors.Count == 1 ? " floor" : " floors"));
-            string what = string.Join(" and ", parts.ToArray());
-            string msg = "This deletes " + what + ".";
-            if (extra > 0) msg += " The " + extra + (extra == 1 ? " room" : " rooms") + " on the deleted floors will be deleted too.";
-            ShowConfirm("Delete " + what + "?", msg, "Delete", DangerColor, () =>
+            if (deleteRooms.Count > 0) parts.Add(T(deleteRooms.Count == 1 ? "{0} room" : "{0} rooms", deleteRooms.Count));
+            if (deleteFloors.Count > 0) parts.Add(T(deleteFloors.Count == 1 ? "{0} floor" : "{0} floors", deleteFloors.Count));
+            string what = parts.Count == 2 ? T("{0} and {1}", parts[0], parts[1]) : parts[0];
+            string msg = T("This deletes {0}.", what);
+            if (extra > 0) msg += " " + (extra == 1 ? T("The 1 room on the deleted floors will be deleted too.") : T("The {0} rooms on the deleted floors will be deleted too.", extra));
+            ShowConfirm(T("Delete {0}?", what), msg, "Delete", DangerColor, () =>
             {
                 foreach (Room r in doomed) DeleteRoom(r);
                 project.floors.RemoveAll(f => deleteFloors.Contains(f.id));
