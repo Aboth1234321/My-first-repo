@@ -4812,6 +4812,17 @@ go(P.start,false);
 
             BuildModeSegment(sw, "Client", personIcon, 0f, false, out clientLabel, out clientIcon);
             BuildModeSegment(sw, "Creator", creatorModeIcon, 0.5f, true, out creatorLabel, out creatorIcon);
+            OrderModeIcons();
+        }
+
+        void OrderModeIcons()
+        {
+            foreach (Image icon in new[] { clientIcon, creatorIcon })
+            {
+                if (icon == null) continue;
+                if (arabic) icon.transform.SetAsLastSibling();
+                else icon.transform.SetAsFirstSibling();
+            }
         }
 
         void BuildModeSegment(RectTransform sw, string label, Sprite icon, float x, bool creator,
@@ -5748,6 +5759,7 @@ go(P.start,false);
             PruneLiveTexts();
             foreach (var kv in new List<KeyValuePair<TMP_Text, string>>(liveTexts)) SetText(kv.Key, kv.Value);
             foreach (TextMeshProUGUI l in langLabels) if (l != null) l.text = arabic ? "AR" : "EN";
+            OrderModeIcons();
             if (project == null) RefreshProjectList();
             else
             {
