@@ -6407,7 +6407,7 @@ go(P.start,false);
             MakeBarAction(layoutActionBar, disconnectIcon, "Disconnect", NeutralColor, ActDisconnect);
             MakeBarAction(layoutActionBar, binIcon, "Delete", DangerColor, ActDelete);
             MakeBarAction(layoutActionBar, closeIcon, "Cancel", NeutralColor, ActCancel);
-            foreach (var kv in new[] { new[] { "View", "V" }, new[] { "Rename", "F2" }, new[] { "Delete", "Del" }, new[] { "Cancel", "Esc" } })
+            foreach (var kv in new[] { new[] { "View", "V" }, new[] { "Rename", "F2" }, new[] { "Delete", "Del" }, new[] { "Cancel", "Esc" }, new[] { "Connect", "Select 2nd room + C" }, new[] { "Disconnect", "Select 2nd room + D" } })
             {
                 Transform item = layoutActionBar.Find("Action " + kv[0]);
                 if (item != null) shortcutTags[item.gameObject] = kv[1];
