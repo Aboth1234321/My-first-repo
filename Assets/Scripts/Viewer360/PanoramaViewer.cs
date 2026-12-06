@@ -360,7 +360,9 @@ namespace Viewer360
         [SerializeField] string communityEmail = "";
         [SerializeField] string discordLink = "";
         [SerializeField] string instagramLink = "";
-        [Tooltip("Your website's FAQ page.")]
+        [Tooltip("Your website's home page.")]
+        [SerializeField] string websiteLink = "";
+        [Tooltip("Your website's FAQ page. Shown as a FAQ text link at the bottom.")]
         [SerializeField] string faqLink = "";
         [Tooltip("Shown under the Discord button.")]
         [SerializeField] string discordName = "";
@@ -507,6 +509,7 @@ namespace Viewer360
         RectTransform communityPanel, communityButtonRt, communityGrid;
         GameObject communityBlocker;
         TextMeshProUGUI communityEmpty;
+        GameObject communityFaq;
         bool communityOpen;
         float communityAnim;
         const float CommunityWidth = 500f;
@@ -4570,13 +4573,13 @@ go(P.start,false);
             communityGrid.anchorMin = new Vector2(0, 1);
             communityGrid.anchorMax = new Vector2(1, 1);
             communityGrid.pivot = new Vector2(0.5f, 1);
-            communityGrid.offsetMin = new Vector2(50, -700);
+            communityGrid.offsetMin = new Vector2(50, -950);
             communityGrid.offsetMax = new Vector2(-20, -150);
             var grid = communityGrid.gameObject.AddComponent<GridLayoutGroup>();
             grid.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
-            grid.constraintCount = 2;
-            grid.cellSize = new Vector2(200, 240);
-            grid.spacing = new Vector2(16, 24);
+            grid.constraintCount = 1;
+            grid.cellSize = new Vector2(300, 190);
+            grid.spacing = new Vector2(0, 14);
             grid.childAlignment = TextAnchor.UpperCenter;
 
             communityEmpty = NewText(panel, "Community links are coming soon.", 32, TextAlignmentOptions.Top);
@@ -4587,6 +4590,17 @@ go(P.start,false);
             ert.anchorMax = new Vector2(1, 1);
             ert.offsetMin = new Vector2(70, -320);
             ert.offsetMax = new Vector2(-40, -160);
+
+            var faq = NewText(panel, "<u>FAQ</u>", 34, TextAlignmentOptions.Center, true);
+            faq.color = AccentColor;
+            var frt = faq.rectTransform;
+            frt.anchorMin = frt.anchorMax = frt.pivot = new Vector2(0.5f, 0f);
+            frt.sizeDelta = new Vector2(200, 70);
+            frt.anchoredPosition = new Vector2(15, 30);
+            var faqBtn = faq.gameObject.AddComponent<Button>();
+            faqBtn.targetGraphic = faq;
+            faqBtn.onClick.AddListener(() => { if (!string.IsNullOrEmpty(faqLink)) Application.OpenURL(faqLink.Trim()); });
+            communityFaq = faq.gameObject;
 
             var arrow = MakeIconButton(panel, chevronIcon, 84f, () => SetCommunityOpen(false));
             arrow.GetComponent<Image>().color = NeutralColor;
@@ -4647,8 +4661,10 @@ go(P.start,false);
             if (email.Length > 0) { AddCommunityLink("email", emailIcon, AccentColor, "mailto:" + email, email); count++; }
             if (!string.IsNullOrEmpty(discordLink)) { AddCommunityLink("discord", discordIcon, Hex(0x5865F2), discordLink.Trim(), string.IsNullOrEmpty(discordName) ? "Discord" : discordName); count++; }
             if (!string.IsNullOrEmpty(instagramLink)) { AddCommunityLink("instagram", instagramIcon, Hex(0xD62976), instagramLink.Trim(), string.IsNullOrEmpty(instagramName) ? "Instagram" : instagramName); count++; }
-            if (!string.IsNullOrEmpty(faqLink)) { AddCommunityLink("website", globeIcon, NeutralColor, faqLink.Trim(), string.IsNullOrEmpty(websiteName) ? "FAQ" : websiteName); count++; }
-            communityEmpty.gameObject.SetActive(count == 0);
+            if (!string.IsNullOrEmpty(websiteLink)) { AddCommunityLink("website", globeIcon, NeutralColor, websiteLink.Trim(), string.IsNullOrEmpty(websiteName) ? "Website" : websiteName); count++; }
+            bool hasFaq = !string.IsNullOrEmpty(faqLink);
+            communityFaq.SetActive(hasFaq);
+            communityEmpty.gameObject.SetActive(count == 0 && !hasFaq);
         }
 
         readonly Dictionary<string, Sprite> customIcons = new Dictionary<string, Sprite>();
@@ -4667,13 +4683,13 @@ go(P.start,false);
         {
             var item = NewRect(key, communityGrid);
             Sprite custom = CustomIcon(key);
-            var btn = MakeIconButton(item, custom ?? drawn, 150f, () => Application.OpenURL(url));
+            var btn = MakeIconButton(item, custom ?? drawn, 120f, () => Application.OpenURL(url));
             btn.GetComponent<Image>().color = custom != null ? NeutralColor : color;
             var brt = (RectTransform)btn.transform;
             brt.anchorMin = brt.anchorMax = brt.pivot = new Vector2(0.5f, 1f);
             brt.anchoredPosition = Vector2.zero;
             var icon = (RectTransform)brt.Find("Icon");
-            icon.sizeDelta = custom != null ? new Vector2(96, 96) : new Vector2(80, 80);
+            icon.sizeDelta = custom != null ? new Vector2(78, 78) : new Vector2(64, 64);
             icon.GetComponent<Image>().preserveAspect = true;
 
             var t = NewText(item, label, 26, TextAlignmentOptions.Top);
@@ -4685,8 +4701,8 @@ go(P.start,false);
             var tr = t.rectTransform;
             tr.anchorMin = new Vector2(0, 1);
             tr.anchorMax = new Vector2(1, 1);
-            tr.offsetMin = new Vector2(-8, -240);
-            tr.offsetMax = new Vector2(8, -160);
+            tr.offsetMin = new Vector2(0, -190);
+            tr.offsetMax = new Vector2(0, -126);
         }
 
 
@@ -5425,6 +5441,8 @@ go(P.start,false);
             "Export cancelled.", "تم إلغاء التصدير.",
             "Save changes?", "حفظ التغييرات؟",
             "Exit app?", "الخروج من التطبيق؟",
+            "Website", "الموقع",
+            "<u>FAQ</u>", "<u>الأسئلة الشائعة</u>",
             "No projects yet.\nTap <b>New project</b> to start.", "لا توجد مشاريع بعد.\nاضغط <b>مشروع جديد</b> للبدء.",
             "My projects", "مشاريعي",
             "Imported", "المستوردة",
