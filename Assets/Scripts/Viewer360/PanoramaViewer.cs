@@ -1425,7 +1425,15 @@ namespace Viewer360
         string FormatDate(DateTime d)
         {
             if (!arabic) return d.ToString("d MMM yyyy", System.Globalization.CultureInfo.InvariantCulture);
-            return d.Day + " " + ArabicMonths[d.Month - 1] + " " + d.Year;
+            return ArabicDigits(d.Day.ToString()) + " " + ArabicMonths[d.Month - 1] + " " + ArabicDigits(d.Year.ToString());
+        }
+
+        static string ArabicDigits(string text)
+        {
+            var chars = text.ToCharArray();
+            for (int i = 0; i < chars.Length; i++)
+                if (chars[i] >= '0' && chars[i] <= '9') chars[i] = (char)('\u0660' + (chars[i] - '0'));
+            return new string(chars);
         }
 
         void BuildProjectCard(HomePageUI page, ProjectData p, Texture2D tex, Transform parent)
