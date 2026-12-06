@@ -3358,6 +3358,7 @@ go(P.start,false);
         void ShowHint(string message, float seconds)
         {
             ((RectTransform)hintBox.transform).anchoredPosition = new Vector2(0, layoutOpen ? -330f : -180f);
+            rtlBodyTexts.Add(hintText);
             SetText(hintText, message);
             hintBox.SetActive(true);
             hintHideTime = seconds > 0f ? Time.unscaledTime + seconds : -1f;
@@ -4583,6 +4584,8 @@ go(P.start,false);
             grid.childAlignment = TextAnchor.UpperCenter;
 
             communityEmpty = NewText(panel, "Community links are coming soon.", 32, TextAlignmentOptions.Top);
+            rtlBodyTexts.Add(communityEmpty);
+            SetText(communityEmpty, "Community links are coming soon.");
             communityEmpty.color = MutedTextColor;
             communityEmpty.raycastTarget = false;
             var ert = communityEmpty.rectTransform;
@@ -4752,6 +4755,7 @@ go(P.start,false);
             }
 
             page.emptyText = NewText(page.content, "", 36, TextAlignmentOptions.Center);
+            rtlBodyTexts.Add(page.emptyText);
             page.emptyText.color = MutedTextColor;
             page.emptyText.gameObject.AddComponent<LayoutElement>().preferredHeight = 260;
 
@@ -4859,6 +4863,7 @@ go(P.start,false);
             var safe = NewSafeArea("Viewer Safe Area", root);
 
             emptyStateText = NewText(safe, "", 40, TextAlignmentOptions.Center);
+            rtlBodyTexts.Add(emptyStateText);
             emptyStateText.raycastTarget = false;
             var emptyRt = emptyStateText.rectTransform;
             emptyRt.anchorMin = emptyRt.anchorMax = new Vector2(0.5f, 0.5f);
@@ -5688,7 +5693,30 @@ go(P.start,false);
             bool rtl = HasArabic(shown);
             if (rtl && t.overflowMode == TextOverflowModes.Ellipsis) { t.overflowMode = TextOverflowModes.Overflow; arabicOverflow.Add(t); }
             else if (!rtl && arabicOverflow.Remove(t)) t.overflowMode = TextOverflowModes.Ellipsis;
+            AlignForLanguage(t, rtl);
             if (liveTexts.Count > 1500) PruneLiveTexts();
+        }
+
+        readonly Dictionary<TMP_Text, HorizontalAlignmentOptions> rtlAligned = new Dictionary<TMP_Text, HorizontalAlignmentOptions>();
+        readonly HashSet<TMP_Text> rtlBodyTexts = new HashSet<TMP_Text>();
+
+        void AlignForLanguage(TMP_Text t, bool rtl)
+        {
+            HorizontalAlignmentOptions original;
+            if (rtlAligned.TryGetValue(t, out original))
+            {
+                if (rtl) return;
+                t.horizontalAlignment = original;
+                rtlAligned.Remove(t);
+                return;
+            }
+            if (!rtl) return;
+            HorizontalAlignmentOptions h = t.horizontalAlignment;
+            bool flip = h == HorizontalAlignmentOptions.Left || h == HorizontalAlignmentOptions.Justified ||
+                        h == HorizontalAlignmentOptions.Flush || (h == HorizontalAlignmentOptions.Center && rtlBodyTexts.Contains(t));
+            if (!flip) return;
+            rtlAligned[t] = h;
+            t.horizontalAlignment = HorizontalAlignmentOptions.Right;
         }
 
         readonly HashSet<TMP_Text> arabicOverflow = new HashSet<TMP_Text>();
@@ -5707,6 +5735,10 @@ go(P.start,false);
             foreach (var kv in liveTexts) if (kv.Key == null) dead.Add(kv.Key);
             foreach (TMP_Text t in dead) liveTexts.Remove(t);
             arabicOverflow.RemoveWhere(t => t == null);
+            rtlBodyTexts.RemoveWhere(t => t == null);
+            var deadAligned = new List<TMP_Text>();
+            foreach (var kv in rtlAligned) if (kv.Key == null) deadAligned.Add(kv.Key);
+            foreach (TMP_Text t in deadAligned) rtlAligned.Remove(t);
         }
 
         void SetLanguage(bool toArabic)
@@ -6392,6 +6424,7 @@ go(P.start,false);
             Round(bImg, 44f);
             bImg.color = SurfaceColor;
             layoutHint = NewText(layoutBottom, "", 30, TextAlignmentOptions.Center);
+            rtlBodyTexts.Add(layoutHint);
             layoutHint.color = MutedTextColor;
             layoutHint.raycastTarget = false;
             var hrt = layoutHint.rectTransform;
