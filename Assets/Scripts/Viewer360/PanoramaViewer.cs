@@ -369,6 +369,10 @@ namespace Viewer360
         [Tooltip("Shown under the website button.")]
         [SerializeField] string websiteName = "";
 
+        [Header("Home background")]
+        [Tooltip("How visible the background icons are (0 = hidden, 1 = full).")]
+        [SerializeField, Range(0f, 1f)] float backgroundOpacity = 1f;
+
         [Header("PC")]
         [Tooltip("PC only: size of buttons and text (1 = same as phones).")]
         [SerializeField, Range(0.5f, 1f)] float pcUiScale = 0.75f;
@@ -485,6 +489,7 @@ namespace Viewer360
         CanvasScaler scaler;
         GraphicRaycaster raycaster, doorRaycaster;
         bool keepAwake;
+        RawImage homePattern;
         float dialogLift;
         GameObject viewerUndoRow, tutorialButton;
         CanvasGroup viewerUndoGroup, viewerRedoGroup;
@@ -833,6 +838,8 @@ namespace Viewer360
 
             AnimateMenu();
             AnimateCommunity();
+            if (homePattern != null && !Mathf.Approximately(homePattern.color.a, backgroundOpacity))
+                homePattern.color = new Color(1f, 1f, 1f, backgroundOpacity);
 
             if (viewerUndoRow != null)
             {
@@ -4496,6 +4503,8 @@ go(P.start,false);
                 var pattern = NewRect("Pattern", home).gameObject.AddComponent<RawImage>();
                 pattern.texture = patternTex;
                 pattern.raycastTarget = false;
+                pattern.color = new Color(1f, 1f, 1f, backgroundOpacity);
+                homePattern = pattern;
                 var fit = pattern.gameObject.AddComponent<AspectRatioFitter>();
                 fit.aspectMode = AspectRatioFitter.AspectMode.EnvelopeParent;
                 fit.aspectRatio = 1f;
@@ -6306,13 +6315,17 @@ go(P.start,false);
             lbRt.anchorMin = lbRt.anchorMax = lbRt.pivot = new Vector2(1, 1);
             lbRt.anchoredPosition = new Vector2(-30, -30);
 
+            var layoutLang = (RectTransform)MakeLanguageButton(safe).transform;
+            layoutLang.anchorMin = layoutLang.anchorMax = layoutLang.pivot = new Vector2(1, 1);
+            layoutLang.anchoredPosition = new Vector2(-30 - 112 - 20, -30);
+
             var title = NewText(safe, "Layout", 44, TextAlignmentOptions.Center, true);
             title.raycastTarget = false;
             var trt = title.rectTransform;
             trt.anchorMin = new Vector2(0, 1);
             trt.anchorMax = new Vector2(1, 1);
             trt.offsetMin = new Vector2(170, -142);
-            trt.offsetMax = new Vector2(-170, -30);
+            trt.offsetMax = new Vector2(-300, -30);
 
             for (int i = 0; i < 2; i++)
             {
