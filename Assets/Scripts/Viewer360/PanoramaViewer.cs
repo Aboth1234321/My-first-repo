@@ -362,6 +362,12 @@ namespace Viewer360
         [SerializeField] string instagramLink = "";
         [Tooltip("Your website's FAQ page.")]
         [SerializeField] string faqLink = "";
+        [Tooltip("Shown under the Discord button.")]
+        [SerializeField] string discordName = "";
+        [Tooltip("Shown under the Instagram button.")]
+        [SerializeField] string instagramName = "";
+        [Tooltip("Shown under the website button.")]
+        [SerializeField] string websiteName = "";
 
         [Header("PC")]
         [Tooltip("PC only: size of buttons and text (1 = same as phones).")]
@@ -482,12 +488,23 @@ namespace Viewer360
         float dialogLift;
         GameObject viewerUndoRow, tutorialButton;
         CanvasGroup viewerUndoGroup, viewerRedoGroup;
-        Sprite bookIcon, communityIcon;
+        Sprite bookIcon, communityIcon, emailIcon, discordIcon, instagramIcon;
         readonly List<Room> layoutPicked = new List<Room>();
         bool layoutBoxing, layoutWheelPan, layoutDoublePan;
         float layoutLastEmptyClick = -1f;
         Vector2 layoutLastEmptyPos;
         RectTransform layoutBoxRect;
+        readonly Dictionary<GameObject, string> shortcutTags = new Dictionary<GameObject, string>();
+        RectTransform shortcutTag;
+        TextMeshProUGUI shortcutTagText;
+        GameObject shortcutHover;
+        float shortcutHoverStart;
+        RectTransform communityPanel, communityButtonRt, communityGrid;
+        GameObject communityBlocker;
+        TextMeshProUGUI communityEmpty;
+        bool communityOpen;
+        float communityAnim;
+        const float CommunityWidth = 500f;
         float lastActiveTime;
         Vector3 lastMousePos;
         readonly List<KeyValuePair<TMP_InputField, TextMeshProUGUI>> rtlInputs = new List<KeyValuePair<TMP_InputField, TextMeshProUGUI>>();
@@ -793,7 +810,7 @@ namespace Viewer360
             bool blocked = openDialog != null || transitioning || busy || layoutOpen || (vrMode && GyroOn);
             if (project != null && !blocked) HandleInput();
             else dragging = false;
-            if (project == null && !blocked && !pageAnimating) HandleHomeSwipe();
+            if (project == null && !blocked && !pageAnimating && !communityOpen) HandleHomeSwipe();
             else if (swipeActive) EndPageDrag(false);
 
             if (vrMode) UpdateVr();
@@ -815,6 +832,7 @@ namespace Viewer360
             }
 
             AnimateMenu();
+            AnimateCommunity();
 
             if (viewerUndoRow != null)
             {
@@ -827,6 +845,62 @@ namespace Viewer360
                 hintHideTime = -1f;
                 hintBox.SetActive(false);
             }
+        }
+
+        void UpdateShortcutTag()
+        {
+            GameObject over = null;
+            if (IsPC && Input.touchCount == 0 && EventSystem.current != null && openDialog == null && !Input.GetMouseButton(0))
+            {
+                var data = new PointerEventData(EventSystem.current) { position = Input.mousePosition };
+                raycastResults.Clear();
+                raycaster.Raycast(data, raycastResults);
+                if (raycastResults.Count > 0)
+                {
+                    Transform t = raycastResults[0].gameObject.transform;
+                    for (int i = 0; i < 4 && t != null && over == null; i++, t = t.parent)
+                        if (shortcutTags.ContainsKey(t.gameObject)) over = t.gameObject;
+                }
+            }
+            if (over != shortcutHover) { shortcutHover = over; shortcutHoverStart = Time.unscaledTime; }
+            bool show = over != null && Time.unscaledTime - shortcutHoverStart > 0.35f;
+            if (!show)
+            {
+                if (shortcutTag != null && shortcutTag.gameObject.activeSelf) shortcutTag.gameObject.SetActive(false);
+                if (over != null) keepAwake = true;
+                return;
+            }
+            if (shortcutTag == null)
+            {
+                shortcutTag = NewRect("Shortcut", canvasRoot);
+                shortcutTag.anchorMin = shortcutTag.anchorMax = new Vector2(0.5f, 0.5f);
+                var bg = shortcutTag.gameObject.AddComponent<Image>();
+                Pill(bg, 44f);
+                bg.color = Hex(0x0F172A, 0.95f);
+                bg.raycastTarget = false;
+                shortcutTagText = NewText(shortcutTag, "", 24, TextAlignmentOptions.Center, true, true);
+                shortcutTagText.textWrappingMode = TextWrappingModes.NoWrap;
+                shortcutTagText.raycastTarget = false;
+                Stretch(shortcutTagText.rectTransform);
+            }
+            if (shortcutTag.gameObject.activeSelf) return;
+            string keys = shortcutTags[over];
+            shortcutTagText.text = keys;
+            shortcutTag.sizeDelta = new Vector2(Mathf.Ceil(shortcutTagText.GetPreferredValues(keys).x) + 32f, 44f);
+
+            var corners = new Vector3[4];
+            ((RectTransform)over.transform).GetWorldCorners(corners);
+            Vector2 bottom, top;
+            RectTransformUtility.ScreenPointToLocalPointInRectangle(canvasRoot, (corners[0] + corners[3]) * 0.5f, null, out bottom);
+            RectTransformUtility.ScreenPointToLocalPointInRectangle(canvasRoot, (corners[1] + corners[2]) * 0.5f, null, out top);
+            float half = canvasRoot.rect.height * 0.5f;
+            bool above = top.y + 70f < half;
+            shortcutTag.pivot = new Vector2(0.5f, above ? 0f : 1f);
+            float x = Mathf.Clamp(top.x, -canvasRoot.rect.width * 0.5f + shortcutTag.sizeDelta.x * 0.5f + 10f,
+                                         canvasRoot.rect.width * 0.5f - shortcutTag.sizeDelta.x * 0.5f - 10f);
+            shortcutTag.anchoredPosition = new Vector2(x, above ? top.y + 10f : bottom.y - 10f);
+            shortcutTag.SetAsLastSibling();
+            shortcutTag.gameObject.SetActive(true);
         }
 
         void UpdateFrameRate()
@@ -914,6 +988,7 @@ namespace Viewer360
             }
 
             UpdateRtlInputs();
+            UpdateShortcutTag();
             UpdateFrameRate();
         }
 
@@ -1014,6 +1089,7 @@ namespace Viewer360
             }
             if (project == null)
             {
+                if (communityOpen) { SetCommunityOpen(false); return; }
                 if (IsPC) ShowConfirm("Exit app?", "Do you want to close " + AppTitle + "?", "Exit", DangerColor, QuitApp);
                 return;
             }
@@ -1283,6 +1359,7 @@ namespace Viewer360
         void ShowHome()
         {
             CloseProject();
+            CloseCommunityNow();
             homeScreen.SetActive(true);
             viewerRoot.SetActive(false);
             LayoutPages();
@@ -2689,6 +2766,7 @@ go(P.start,false);
             root.gameObject.AddComponent<Image>().color = new Color(0, 0, 0, 0);
             openDialog = root.gameObject;
             tipRoot = root;
+            if (i == 0) StartCoroutine(FadeInGroup(root.gameObject.AddComponent<CanvasGroup>(), 0.8f));
             tipShades = TipRects(root, 4, new Color(0, 0, 0, 0.62f));
             tipEdges = TipRects(root, 4, AccentColor);
             Color bubbleColor = Hex(0x1E293B);
@@ -2784,6 +2862,18 @@ go(P.start,false);
                 below ? by + size.y / 2f : by - size.y / 2f);
             tipArrow.SetAsLastSibling();
             tipBubble.SetAsLastSibling();
+        }
+
+        IEnumerator FadeInGroup(CanvasGroup group, float duration)
+        {
+            group.alpha = 0f;
+            for (float t = 0f; t < duration && group != null; t += Time.unscaledDeltaTime)
+            {
+                keepAwake = true;
+                group.alpha = Mathf.SmoothStep(0f, 1f, t / duration);
+                yield return null;
+            }
+            if (group != null) group.alpha = 1f;
         }
 
         IEnumerator Fade(float from, float to, float duration)
@@ -4400,12 +4490,16 @@ go(P.start,false);
             bg.color = BackgroundColor;
             homeScreen = home.gameObject;
 
-            var pattern = NewRect("Pattern", home).gameObject.AddComponent<RawImage>();
-            pattern.texture = MakePlusGrid();
-            pattern.raycastTarget = false;
-            var fit = pattern.gameObject.AddComponent<AspectRatioFitter>();
-            fit.aspectMode = AspectRatioFitter.AspectMode.EnvelopeParent;
-            fit.aspectRatio = 1f;
+            var patternTex = Resources.Load<Texture2D>("HomePattern");
+            if (patternTex != null)
+            {
+                var pattern = NewRect("Pattern", home).gameObject.AddComponent<RawImage>();
+                pattern.texture = patternTex;
+                pattern.raycastTarget = false;
+                var fit = pattern.gameObject.AddComponent<AspectRatioFitter>();
+                fit.aspectMode = AspectRatioFitter.AspectMode.EnvelopeParent;
+                fit.aspectRatio = 1f;
+            }
 
             var safe = NewSafeArea("Home Safe Area", home);
 
@@ -4424,57 +4518,168 @@ go(P.start,false);
             lang.anchorMin = lang.anchorMax = lang.pivot = new Vector2(1, 1);
             lang.anchoredPosition = new Vector2(-30, -30);
 
-            var community = MakeIconButton(safe, communityIcon, 112f, ShowCommunity);
+            var community = MakeIconButton(safe, communityIcon, 112f, () => SetCommunityOpen(!communityOpen));
             community.GetComponent<Image>().color = SurfaceColor;
             var crt = (RectTransform)community.transform;
             crt.anchorMin = crt.anchorMax = crt.pivot = new Vector2(1, 1);
             crt.anchoredPosition = new Vector2(-30 - 112 - 20, -30);
             ((RectTransform)crt.Find("Icon")).sizeDelta = new Vector2(64, 64);
+            communityButtonRt = crt;
+
+            var blocker = NewRect("Community Blocker", safe);
+            Stretch(blocker);
+            var blockImg = blocker.gameObject.AddComponent<Image>();
+            blockImg.color = new Color(0, 0, 0, 0);
+            var blockBtn = blocker.gameObject.AddComponent<Button>();
+            blockBtn.transition = Selectable.Transition.None;
+            blockBtn.onClick.AddListener(() => SetCommunityOpen(false));
+            blocker.SetSiblingIndex(lang.GetSiblingIndex());
+            communityBlocker = blocker.gameObject;
+            communityBlocker.SetActive(false);
+
+            var panel = NewRect("Community", safe);
+            panel.anchorMin = new Vector2(1, 0);
+            panel.anchorMax = new Vector2(1, 1);
+            panel.pivot = new Vector2(0, 0.5f);
+            panel.sizeDelta = new Vector2(CommunityWidth, -60);
+            panel.anchoredPosition = Vector2.zero;
+            var panelImg = panel.gameObject.AddComponent<Image>();
+            Round(panelImg, 44f);
+            panelImg.color = SurfaceColor;
+            communityPanel = panel;
+
+            var title = NewText(panel, "Community", 44, TextAlignmentOptions.Center, true);
+            title.raycastTarget = false;
+            title.textWrappingMode = TextWrappingModes.NoWrap;
+            var trt = title.rectTransform;
+            trt.anchorMin = new Vector2(0, 1);
+            trt.anchorMax = new Vector2(1, 1);
+            trt.offsetMin = new Vector2(60, -120);
+            trt.offsetMax = new Vector2(-30, -40);
+
+            communityGrid = NewRect("Links", panel);
+            communityGrid.anchorMin = new Vector2(0, 1);
+            communityGrid.anchorMax = new Vector2(1, 1);
+            communityGrid.pivot = new Vector2(0.5f, 1);
+            communityGrid.offsetMin = new Vector2(50, -700);
+            communityGrid.offsetMax = new Vector2(-20, -150);
+            var grid = communityGrid.gameObject.AddComponent<GridLayoutGroup>();
+            grid.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
+            grid.constraintCount = 2;
+            grid.cellSize = new Vector2(200, 240);
+            grid.spacing = new Vector2(16, 24);
+            grid.childAlignment = TextAnchor.UpperCenter;
+
+            communityEmpty = NewText(panel, "Community links are coming soon.", 32, TextAlignmentOptions.Top);
+            communityEmpty.color = MutedTextColor;
+            communityEmpty.raycastTarget = false;
+            var ert = communityEmpty.rectTransform;
+            ert.anchorMin = new Vector2(0, 1);
+            ert.anchorMax = new Vector2(1, 1);
+            ert.offsetMin = new Vector2(70, -320);
+            ert.offsetMax = new Vector2(-40, -160);
+
+            var arrow = MakeIconButton(panel, chevronIcon, 84f, () => SetCommunityOpen(false));
+            arrow.GetComponent<Image>().color = NeutralColor;
+            var art = (RectTransform)arrow.transform;
+            art.anchorMin = art.anchorMax = new Vector2(0f, 0.5f);
+            art.pivot = new Vector2(0.5f, 0.5f);
+            art.anchoredPosition = Vector2.zero;
+            art.Find("Icon").localEulerAngles = new Vector3(0, 0, 180f);
+            panel.gameObject.SetActive(false);
         }
 
-        void ShowCommunity()
+        void SetCommunityOpen(bool open)
         {
-            var actions = new List<SheetAction>();
-            if (!string.IsNullOrEmpty(communityEmail))
-                actions.Add(new SheetAction("Email us", AccentColor, () => Application.OpenURL("mailto:" + communityEmail.Trim())));
-            if (!string.IsNullOrEmpty(discordLink))
-                actions.Add(new SheetAction("Discord", NeutralColor, () => Application.OpenURL(discordLink.Trim())));
-            if (!string.IsNullOrEmpty(instagramLink))
-                actions.Add(new SheetAction("Instagram", NeutralColor, () => Application.OpenURL(instagramLink.Trim())));
-            if (!string.IsNullOrEmpty(faqLink))
-                actions.Add(new SheetAction("FAQ", NeutralColor, () => Application.OpenURL(faqLink.Trim())));
-            if (actions.Count == 0) { ShowHint("Community links are coming soon.", 3f); return; }
-            ShowActionSheet("Community", actions.ToArray());
-        }
-
-        static Texture2D MakePlusGrid()
-        {
-            const int size = 1024, cells = 16;
-            const float cell = (float)size / cells, arm = cell * 0.2f, half = cell * 0.035f;
-            var px = new Color32[size * size];
-            for (int y = 0; y < size; y++)
+            if (communityPanel == null) return;
+            communityOpen = open;
+            if (open)
             {
-                for (int x = 0; x < size; x++)
-                {
-                    float fx = x + 0.5f, fy = y + 0.5f;
-                    float lx = Mathf.Abs(Mathf.Repeat(fx, cell) - cell * 0.5f);
-                    float ly = Mathf.Abs(Mathf.Repeat(fy, cell) - cell * 0.5f);
-                    float h = Mathf.Max(lx - arm, ly - half);
-                    float v = Mathf.Max(lx - half, ly - arm);
-                    float a = Mathf.Clamp01(0.5f - Mathf.Min(h, v));
-                    if (a <= 0f) { px[y * size + x] = new Color32(255, 255, 255, 0); continue; }
-                    float cx = (Mathf.Floor(fx / cell) + 0.5f) * cell - size * 0.5f;
-                    float cy = (Mathf.Floor(fy / cell) + 0.5f) * cell - size * 0.5f;
-                    float r = Mathf.Sqrt(cx * cx + cy * cy) / (size * 0.5f);
-                    float fade = 1f - Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(r / 0.95f));
-                    px[y * size + x] = new Color32(255, 255, 255, (byte)Mathf.RoundToInt(a * fade * fade * 0.11f * 255f));
-                }
+                BuildCommunityLinks();
+                communityPanel.gameObject.SetActive(true);
             }
-            var tex = new Texture2D(size, size, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear };
-            tex.SetPixels32(px);
-            tex.Apply(false, true);
-            return tex;
+            communityBlocker.SetActive(open);
         }
+
+        void AnimateCommunity()
+        {
+            if (communityPanel == null) return;
+            float target = communityOpen ? 1f : 0f;
+            if (Mathf.Approximately(communityAnim, target)) return;
+            keepAwake = true;
+            communityAnim = Mathf.MoveTowards(communityAnim, target, Time.unscaledDeltaTime / 0.25f);
+            ApplyCommunityAnim();
+        }
+
+        void ApplyCommunityAnim()
+        {
+            float e = 1f - Mathf.Pow(1f - communityAnim, 3f);
+            communityPanel.anchoredPosition = new Vector2(-(CommunityWidth + 30f) * e, 0f);
+            float langX = Mathf.Lerp(-30f, -(CommunityWidth + 30f) - 20f, e);
+            homeLang.anchoredPosition = new Vector2(langX, -30f);
+            communityButtonRt.anchoredPosition = new Vector2(langX - 112f - 20f, -30f);
+            if (communityAnim <= 0f) communityPanel.gameObject.SetActive(false);
+        }
+
+        void CloseCommunityNow()
+        {
+            if (communityPanel == null) return;
+            communityOpen = false;
+            communityAnim = 0f;
+            communityBlocker.SetActive(false);
+            ApplyCommunityAnim();
+        }
+
+        void BuildCommunityLinks()
+        {
+            for (int i = communityGrid.childCount - 1; i >= 0; i--) Destroy(communityGrid.GetChild(i).gameObject);
+            int count = 0;
+            string email = (communityEmail ?? "").Trim();
+            if (email.Length > 0) { AddCommunityLink("email", emailIcon, AccentColor, "mailto:" + email, email); count++; }
+            if (!string.IsNullOrEmpty(discordLink)) { AddCommunityLink("discord", discordIcon, Hex(0x5865F2), discordLink.Trim(), string.IsNullOrEmpty(discordName) ? "Discord" : discordName); count++; }
+            if (!string.IsNullOrEmpty(instagramLink)) { AddCommunityLink("instagram", instagramIcon, Hex(0xD62976), instagramLink.Trim(), string.IsNullOrEmpty(instagramName) ? "Instagram" : instagramName); count++; }
+            if (!string.IsNullOrEmpty(faqLink)) { AddCommunityLink("website", globeIcon, NeutralColor, faqLink.Trim(), string.IsNullOrEmpty(websiteName) ? "FAQ" : websiteName); count++; }
+            communityEmpty.gameObject.SetActive(count == 0);
+        }
+
+        readonly Dictionary<string, Sprite> customIcons = new Dictionary<string, Sprite>();
+
+        Sprite CustomIcon(string name)
+        {
+            Sprite sp;
+            if (customIcons.TryGetValue(name, out sp)) return sp;
+            var tex = Resources.Load<Texture2D>("Icons/" + name);
+            sp = tex != null ? Sprite.Create(tex, new Rect(0, 0, tex.width, tex.height), new Vector2(0.5f, 0.5f)) : null;
+            customIcons[name] = sp;
+            return sp;
+        }
+
+        void AddCommunityLink(string key, Sprite drawn, Color color, string url, string label)
+        {
+            var item = NewRect(key, communityGrid);
+            Sprite custom = CustomIcon(key);
+            var btn = MakeIconButton(item, custom ?? drawn, 150f, () => Application.OpenURL(url));
+            btn.GetComponent<Image>().color = custom != null ? NeutralColor : color;
+            var brt = (RectTransform)btn.transform;
+            brt.anchorMin = brt.anchorMax = brt.pivot = new Vector2(0.5f, 1f);
+            brt.anchoredPosition = Vector2.zero;
+            var icon = (RectTransform)brt.Find("Icon");
+            icon.sizeDelta = custom != null ? new Vector2(96, 96) : new Vector2(80, 80);
+            icon.GetComponent<Image>().preserveAspect = true;
+
+            var t = NewText(item, label, 26, TextAlignmentOptions.Top);
+            t.color = MutedTextColor;
+            t.raycastTarget = false;
+            t.enableAutoSizing = true;
+            t.fontSizeMin = 16;
+            t.fontSizeMax = 26;
+            var tr = t.rectTransform;
+            tr.anchorMin = new Vector2(0, 1);
+            tr.anchorMax = new Vector2(1, 1);
+            tr.offsetMin = new Vector2(-8, -240);
+            tr.offsetMax = new Vector2(8, -160);
+        }
+
 
         HomePageUI BuildHomePage(bool creator)
         {
@@ -5632,6 +5837,9 @@ go(P.start,false);
             undoIcon = MakeSprite(Rasterize(128, SdUndo, false), 0f);
             bookIcon = MakeSprite(Rasterize(128, SdBook, false), 0f);
             communityIcon = MakeSprite(Rasterize(128, SdCommunity, false), 0f);
+            emailIcon = MakeSprite(Rasterize(128, SdEmail, false), 0f);
+            discordIcon = MakeSprite(Rasterize(128, SdDiscord, false), 0f);
+            instagramIcon = MakeSprite(Rasterize(128, SdInstagram, false), 0f);
             redoIcon = MakeSprite(Rasterize(128, q => SdUndo(new Vector2(1f - q.x, q.y)), false), 0f);
             ringSprite = MakeSprite(Rasterize(128, p => Mathf.Abs(SdCircle(p, mid, 0.42f)) - 0.07f, false), 0f);
             moonIcon = MakeSprite(Rasterize(128, p =>
@@ -5877,6 +6085,31 @@ go(P.start,false);
             return Mathf.Max(page, -lines);
         }
 
+        static float SdEmail(Vector2 p)
+        {
+            float box = SdBox(p, new Vector2(0.5f, 0.5f), new Vector2(0.36f, 0.25f), 0.05f);
+            float v = Mathf.Min(SdSegment(p, new Vector2(0.17f, 0.72f), new Vector2(0.5f, 0.47f), 0.04f),
+                                SdSegment(p, new Vector2(0.5f, 0.47f), new Vector2(0.83f, 0.72f), 0.04f));
+            return Mathf.Max(box, -v);
+        }
+
+        static float SdDiscord(Vector2 p)
+        {
+            float body = SdBox(p, new Vector2(0.5f, 0.52f), new Vector2(0.3f, 0.2f), 0.14f);
+            body = Mathf.Min(body, SdCircle(p, new Vector2(0.27f, 0.38f), 0.1f));
+            body = Mathf.Min(body, SdCircle(p, new Vector2(0.73f, 0.38f), 0.1f));
+            float eyes = Mathf.Min(SdCircle(p, new Vector2(0.39f, 0.5f), 0.065f), SdCircle(p, new Vector2(0.61f, 0.5f), 0.065f));
+            return Mathf.Max(body, -eyes);
+        }
+
+        static float SdInstagram(Vector2 p)
+        {
+            float frame = Mathf.Abs(SdBox(p, new Vector2(0.5f, 0.5f), new Vector2(0.32f, 0.32f), 0.1f)) - 0.045f;
+            float lens = Mathf.Abs(SdCircle(p, new Vector2(0.5f, 0.5f), 0.13f)) - 0.045f;
+            float dot = SdCircle(p, new Vector2(0.7f, 0.7f), 0.04f);
+            return Mathf.Min(frame, Mathf.Min(lens, dot));
+        }
+
         static float SdCommunity(Vector2 p)
         {
             Vector2[] at = { new Vector2(0.5f, 0.71f), new Vector2(0.2f, 0.24f), new Vector2(0.8f, 0.24f) };
@@ -6091,6 +6324,7 @@ go(P.start,false);
                 urt.anchoredPosition = new Vector2(162 + i * 116, -38);
                 var g = ub.gameObject.AddComponent<CanvasGroup>();
                 if (redo) redoGroup = g; else undoGroup = g;
+                shortcutTags[ub.gameObject] = redo ? "Ctrl+Shift+Z" : "Ctrl+Z";
             }
 
             var floorView = NewRect("Floors", safe);
@@ -6150,6 +6384,9 @@ go(P.start,false);
             layoutAddButton = MakePillButton(row, "+  Add room", AccentColor, 104f, OnLayoutAddRoom).gameObject;
             layoutAddStairsButton = MakePillButton(row, "+  Add stairs", NeutralColor, 104f, OnLayoutAddStairs).gameObject;
             layoutCancelConnect = MakePillButton(row, "Cancel", NeutralColor, 104f, CancelLayoutMode).gameObject;
+            shortcutTags[layoutAddButton] = "Shift+A";
+            shortcutTags[layoutAddStairsButton] = "Shift+S";
+            shortcutTags[layoutCancelConnect] = "Esc";
             layoutButtonsRow = row.gameObject;
 
             layoutActionBar = NewRect("Actions", layoutBottom);
@@ -6170,6 +6407,11 @@ go(P.start,false);
             MakeBarAction(layoutActionBar, disconnectIcon, "Disconnect", NeutralColor, ActDisconnect);
             MakeBarAction(layoutActionBar, binIcon, "Delete", DangerColor, ActDelete);
             MakeBarAction(layoutActionBar, closeIcon, "Cancel", NeutralColor, ActCancel);
+            foreach (var kv in new[] { new[] { "View", "V" }, new[] { "Rename", "F2" }, new[] { "Delete", "Del" }, new[] { "Cancel", "Esc" } })
+            {
+                Transform item = layoutActionBar.Find("Action " + kv[0]);
+                if (item != null) shortcutTags[item.gameObject] = kv[1];
+            }
             layoutActionBar.gameObject.SetActive(false);
 
             layoutRoot.SetActive(false);
@@ -6541,6 +6783,7 @@ go(P.start,false);
         void AddDeleteBin(RectTransform parent, float size)
         {
             var bin = MakeIconButton(parent, binIcon, size, ConfirmDeleteSelection);
+            shortcutTags[bin.gameObject] = "Del";
             bin.GetComponent<Image>().color = DangerColor;
             var brt = (RectTransform)bin.transform;
             brt.anchorMin = brt.anchorMax = new Vector2(0.5f, 0f);
@@ -6971,6 +7214,9 @@ go(P.start,false);
             RectTransformUtility.ScreenPointToLocalPointInRectangle(parent, toScreen, null, out b);
             layoutBoxRect.gameObject.SetActive(true);
             layoutBoxRect.SetAsLastSibling();
+            Color boxColor = toScreen.x >= fromScreen.x ? Hex(0x22C55E) : AccentColor;
+            layoutBoxRect.GetComponent<Image>().color = new Color(boxColor.r, boxColor.g, boxColor.b, 0.15f);
+            layoutBoxRect.GetComponent<Outline>().effectColor = new Color(boxColor.r, boxColor.g, boxColor.b, 0.9f);
             layoutBoxRect.anchoredPosition = Vector2.Min(a, b);
             layoutBoxRect.sizeDelta = new Vector2(Mathf.Abs(a.x - b.x), Mathf.Abs(a.y - b.y));
         }
@@ -6979,10 +7225,23 @@ go(P.start,false);
         {
             Vector2 a = ScreenToLayout(fromScreen), b = ScreenToLayout(toScreen);
             Rect area = Rect.MinMaxRect(Mathf.Min(a.x, b.x), Mathf.Min(a.y, b.y), Mathf.Max(a.x, b.x), Mathf.Max(a.y, b.y));
+            bool touching = toScreen.x >= fromScreen.x;
             if (!add) layoutPicked.Clear();
             foreach (Bubble bub in bubbles)
-                if (bub.room != null && area.Contains(bub.rect.anchoredPosition) && !layoutPicked.Contains(bub.room))
-                    layoutPicked.Add(bub.room);
+            {
+                if (bub.room == null || layoutPicked.Contains(bub.room)) continue;
+                Vector2 c = bub.rect.anchoredPosition;
+                float r = bub.radius;
+                bool hit;
+                if (touching)
+                {
+                    float dx = Mathf.Max(area.xMin - c.x, 0f, c.x - area.xMax);
+                    float dy = Mathf.Max(area.yMin - c.y, 0f, c.y - area.yMax);
+                    hit = dx * dx + dy * dy <= r * r;
+                }
+                else hit = c.x - r >= area.xMin && c.x + r <= area.xMax && c.y - r >= area.yMin && c.y + r <= area.yMax;
+                if (hit) layoutPicked.Add(bub.room);
+            }
             RebuildLayout();
         }
 
