@@ -1416,6 +1416,18 @@ namespace Viewer360
             }
         }
 
+        static readonly string[] ArabicMonths =
+        {
+            "يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو",
+            "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر",
+        };
+
+        string FormatDate(DateTime d)
+        {
+            if (!arabic) return d.ToString("d MMM yyyy", System.Globalization.CultureInfo.InvariantCulture);
+            return d.Day + " " + ArabicMonths[d.Month - 1] + " " + d.Year;
+        }
+
         void BuildProjectCard(HomePageUI page, ProjectData p, Texture2D tex, Transform parent)
         {
             ProjectData captured = p;
@@ -1459,7 +1471,7 @@ namespace Viewer360
             grt.anchorMax = new Vector2(1f, 0.55f);
             grt.offsetMin = grt.offsetMax = Vector2.zero;
 
-            string when = new DateTime(Math.Max(p.modifiedTicks, p.createdTicks), DateTimeKind.Utc).ToLocalTime().ToString(arabic ? "d/M/yyyy" : "d MMM yyyy");
+            string when = FormatDate(new DateTime(Math.Max(p.modifiedTicks, p.createdTicks), DateTimeKind.Utc).ToLocalTime());
             CardLine(card, p.name, 34, true, Color.white, 112f, 52f);
             CardLine(card, T(p.rooms.Count == 1 ? "{0} room" : "{0} rooms", p.rooms.Count), 26, false, new Color(1, 1, 1, 0.85f), 72f, 38f);
             CardLine(card, when, 24, false, new Color(1, 1, 1, 0.6f), 32f, 38f);
